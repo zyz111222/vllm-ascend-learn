@@ -1,0 +1,1601 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vLLM-Ascend 全景图解与实战学习站</title>
+  <link rel="stylesheet" href="shared/theme.css" />
+  <style>
+    /* Portal-specific layout extensions (reusing shared/theme.css tokens) */
+    .portal-shell {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 24px 22px 76px;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    /* Portal Hero */
+    .portal-hero {
+      background: linear-gradient(135deg, #ffffff 0%, #eff6ff 52%, #f5f3ff 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 28px 30px 24px;
+      box-shadow: var(--shadow);
+    }
+    .portal-hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .portal-hero h1 {
+      margin: 0 0 8px;
+      font-size: 30px;
+      line-height: 1.22;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+    }
+    .portal-hero-sub {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--ink-2);
+      max-width: 820px;
+    }
+    .portal-jump-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 14px;
+    }
+    .portal-jump-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid var(--border-strong);
+      color: var(--ink-2);
+      font-size: 12.5px;
+      font-weight: 650;
+      transition: all 0.14s ease;
+    }
+    .portal-jump-pill:hover {
+      border-color: var(--blue);
+      color: var(--blue);
+      background: var(--blue-soft);
+      text-decoration: none;
+    }
+    .portal-jump-pill.primary {
+      background: var(--blue);
+      color: #ffffff;
+      border-color: var(--blue);
+    }
+    .portal-jump-pill.primary:hover {
+      background: #1e40af;
+      color: #ffffff;
+    }
+
+    /* Interactive Hero SVG clickable stage styling */
+    .hero-svg-link {
+      cursor: pointer;
+    }
+    .hero-svg-link .card-bg {
+      transition: fill 0.16s ease, stroke 0.16s ease, filter 0.16s ease;
+    }
+    .hero-svg-link:hover .card-bg {
+      filter: drop-shadow(0 4px 10px rgba(29, 78, 216, 0.22));
+      stroke-width: 2.4px;
+    }
+    .hero-svg-link:hover .card-go {
+      text-decoration: underline;
+    }
+    .step-action-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 16px;
+      background: var(--surface-soft);
+      border-top: 1px solid var(--border);
+    }
+    .step-action-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .step-action-hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .val-btn-go {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 13px;
+      border-radius: 8px;
+      background: var(--blue);
+      color: #ffffff;
+      font-size: 12.8px;
+      font-weight: 700;
+      transition: background 0.14s ease;
+    }
+    .val-btn-go:hover {
+      background: #1e40af;
+      color: #ffffff;
+      text-decoration: none;
+    }
+
+    /* Four Pillars Roadmap */
+    .pillar-block {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .pillar-block:last-child {
+      margin-bottom: 0;
+    }
+    .pillar-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .pillar-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+    }
+    .pillar-badge.blue { background: var(--blue-soft); color: var(--blue); border: 1px solid var(--blue-border); }
+    .pillar-badge.violet { background: var(--violet-soft); color: var(--violet); border: 1px solid var(--violet-border); }
+    .pillar-badge.amber { background: var(--amber-soft); color: var(--amber-deep); border: 1px solid var(--amber-border); }
+    .pillar-badge.emerald { background: var(--emerald-soft); color: var(--emerald); border: 1px solid var(--emerald-border); }
+    .pillar-head h3 {
+      margin: 0;
+      font-size: 17px;
+      color: var(--ink);
+    }
+    .pillar-sub {
+      margin-left: auto;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .mod-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .mod-card:hover {
+      border-color: var(--blue-border);
+      transform: translateY(-2px);
+      box-shadow: var(--shadow);
+    }
+    .mod-card.accent-blue { border-top: 3px solid var(--blue); }
+    .mod-card.accent-violet { border-top: 3px solid var(--violet); }
+    .mod-card.accent-amber { border-top: 3px solid var(--amber); }
+    .mod-card.accent-emerald { border-top: 3px solid var(--emerald); }
+    .mod-card.accent-rose { border-top: 3px solid var(--rose); }
+    .mod-card-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .mod-card h4 {
+      margin: 0 0 6px;
+      font-size: 16.5px;
+      line-height: 1.35;
+      color: var(--ink);
+    }
+    .mod-card h4 a {
+      color: var(--ink);
+    }
+    .mod-card h4 a:hover {
+      color: var(--blue);
+      text-decoration: none;
+    }
+    .mod-card p {
+      margin: 0;
+      font-size: 13.7px;
+      color: var(--ink-2);
+      line-height: 1.6;
+    }
+    .mod-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mod-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+    }
+    .mod-meta {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    /* Pillar 4 PR Hall */
+    .pr-hall-box {
+      background: linear-gradient(135deg, #ffffff 0%, #f5f3ff 65%, #eff6ff 100%);
+      border: 1px solid var(--violet-border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .pr-hall-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .pr-hall-head p {
+      margin: 4px 0 0;
+      font-size: 13.8px;
+      color: var(--ink-2);
+      max-width: 780px;
+    }
+    .pr-badge-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .pr-mini-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+      color: var(--ink);
+      transition: all 0.14s ease;
+    }
+    .pr-mini-card:hover {
+      border-color: var(--violet);
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-sm);
+      text-decoration: none;
+    }
+    .pr-mini-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .pr-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--ink);
+      color: #ffffff;
+    }
+    .pr-gain {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 750;
+      color: var(--emerald);
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      padding: 1px 6px;
+      border-radius: 5px;
+    }
+    .pr-mini-title {
+      font-size: 13.8px;
+      font-weight: 750;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+    .pr-mini-desc {
+      font-size: 12.4px;
+      color: var(--muted);
+      line-height: 1.48;
+    }
+    .topic-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--violet-border);
+    }
+    .topic-pill-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 13px;
+      color: var(--ink);
+      transition: all 0.14s ease;
+    }
+    .topic-pill-card:hover {
+      border-color: var(--blue);
+      background: var(--blue-soft);
+      text-decoration: none;
+    }
+    .topic-pill-card strong {
+      display: block;
+      font-size: 13.5px;
+      color: var(--ink);
+    }
+    .topic-pill-card span {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Wiki 14-Chapter Directory */
+    .wiki-group-card {
+      background: var(--surface-tint);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 17px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .wiki-group-card.accent-blue { border-top: 3px solid var(--blue); }
+    .wiki-group-card.accent-violet { border-top: 3px solid var(--violet); }
+    .wiki-group-card.accent-emerald { border-top: 3px solid var(--emerald); }
+    .wiki-group-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--ink);
+    }
+    .wiki-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .wiki-item a {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      color: var(--ink);
+      transition: all 0.13s ease;
+    }
+    .wiki-item a:hover {
+      border-color: var(--emerald);
+      background: var(--emerald-soft);
+      text-decoration: none;
+    }
+    .wiki-ch-no {
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--surface-soft);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      margin-top: 1px;
+    }
+    .wiki-ch-body strong {
+      display: block;
+      font-size: 13.4px;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+    .wiki-ch-body small {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.4;
+      margin-top: 2px;
+    }
+
+    /* Recommended Learning Paths */
+    .path-card {
+      background: var(--surface-tint);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 19px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .path-card.accent-blue { border-top: 3px solid var(--blue); }
+    .path-card.accent-amber { border-top: 3px solid var(--amber); }
+    .path-card.accent-violet { border-top: 3px solid var(--violet); }
+    .path-card h3 {
+      margin: 0;
+      font-size: 16px;
+      color: var(--ink);
+    }
+    .path-card > p {
+      margin: 0;
+      font-size: 13.2px;
+      color: var(--muted);
+    }
+    .path-steps {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .path-steps li a {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      color: var(--ink);
+      transition: all 0.14s ease;
+    }
+    .path-steps li a:hover {
+      border-color: var(--blue);
+      background: var(--blue-soft);
+      text-decoration: none;
+    }
+    .path-num {
+      flex-shrink: 0;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 800;
+      background: var(--blue-soft);
+      color: var(--blue);
+      border: 1px solid var(--blue-border);
+    }
+    .path-step-text strong {
+      display: block;
+      font-size: 13.3px;
+      color: var(--ink);
+      line-height: 1.3;
+    }
+    .path-step-text small {
+      display: block;
+      font-size: 11.8px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    /* Footer */
+    .portal-footer {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .portal-footer strong { color: var(--ink-2); }
+
+    @media (max-width: 980px) {
+      .portal-hero { padding: 20px 18px; }
+      .portal-hero h1 { font-size: 24px; }
+      .topic-strip { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body id="top">
+  <div class="val-progress-track"><div class="val-progress-bar"></div></div>
+
+  <!-- Sticky Global Topbar -->
+  <header class="val-topbar">
+    <div class="val-topbar-inner">
+      <div class="val-brand">
+        <a class="val-home-btn" href="index.html">vLLM-Ascend 学习总门户</a>
+        <span class="val-mod-badge">origin/main · 5f81808e1</span>
+      </div>
+      <nav class="val-nav-links" aria-label="全站导航">
+        <a href="modules/scheduling.html">1 调度与执行</a>
+        <a href="modules/features-graph-stream.html">2A 图与多流</a>
+        <a href="modules/features-parallel-quant.html">2B 并行·投机·量化</a>
+        <a href="modules/operators-attention.html">3A Attention</a>
+        <a href="modules/operators-moe.html">3B FusedMoE</a>
+        <a href="modules/operators-fusion.html">3C 融合算子栈</a>
+        <a class="nav-pr" href="prs/index.html">PR 实战馆</a>
+        <a class="nav-wiki" href="wiki/index.html">Wiki 14章</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="portal-shell">
+    <!-- ================================================================
+         HERO + 镇站交互动图
+         ================================================================ -->
+    <section class="portal-hero" id="token-journey">
+      <div class="portal-hero-top">
+        <div>
+          <span class="val-kicker">FIRST-PRINCIPLES ATLAS · 100% OFFLINE FILE:// READY</span>
+          <h1>vLLM-Ascend 全景图解与实战学习站</h1>
+          <p class="portal-hero-sub">
+            调度 → 特性 → 算子 → 个人实战 PR + 14 章底层交互百科，基于 <code>origin/main</code> (<code>5f81808e1</code>) 源码实证，零依赖双击即读。
+          </p>
+          <div class="portal-jump-bar">
+            <a class="portal-jump-pill primary" href="#roadmap">四大支柱路线图 ↓</a>
+            <a class="portal-jump-pill" href="#pillar-pr">实战 PR 馆 (5 PR + 3 专题)</a>
+            <a class="portal-jump-pill" href="#wiki-14">底层交互百科 14 章</a>
+            <a class="portal-jump-pill" href="#learning-paths">3 条推荐学习路径</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="val-stat-grid">
+        <div class="val-stat">
+          <div class="val-stat-val">6 大深度模块</div>
+          <div class="val-stat-lbl">调度 / 图多流 / 并行量化 / Attention / MoE / 融合栈</div>
+        </div>
+        <div class="val-stat">
+          <div class="val-stat-val">5 PR + 3 专题</div>
+          <div class="val-stat-lbl">Atlas A5 真实 Diff、SVG 时序图与实测收益</div>
+        </div>
+        <div class="val-stat">
+          <div class="val-stat-val">14 章交互 Wiki</div>
+          <div class="val-stat-lbl">含调度/PD/EP/EPLB/KV/量化 10 个底层模拟器</div>
+        </div>
+        <div class="val-stat">
+          <div class="val-stat-val">0 CDN · 0 构建</div>
+          <div class="val-stat-lbl">纯静态 HTML/SVG/JS，断网本地 file:// 零报错</div>
+        </div>
+      </div>
+
+      <!-- 镇站交互动图: VAL.createStepper 6 步全链路演播 -->
+      <div class="val-stage" id="stage-token-journey">
+        <div class="val-stage-head">
+          <div class="val-stage-title">
+            <span>镇站交互动图 · 1 个 Token 如何穿越 vLLM-Ascend 全链路</span>
+            <span class="val-stage-pill">6 步演播 · 点击任意卡片直达深度页</span>
+          </div>
+          <div class="val-legend" aria-label="图例">
+            <span class="val-legend-item"><i class="val-dot blue"></i>调度与总线</span>
+            <span class="val-legend-item"><i class="val-dot violet"></i>图·多流·并行·量化</span>
+            <span class="val-legend-item"><i class="val-dot amber"></i>核心计算算子</span>
+            <span class="val-legend-item"><i class="val-dot emerald"></i>融合栈与 KV 闭环</span>
+          </div>
+        </div>
+
+        <div class="val-svg-wrap">
+          <svg id="svg-token-journey" viewBox="0 0 1120 430" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="1个Token穿越vLLM-Ascend六大阶段交互全景图">
+            <defs>
+              <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+              </marker>
+              <marker id="arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+              </marker>
+              <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+              </marker>
+              <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+              </marker>
+            </defs>
+
+            <!-- Subtle phase lane bands -->
+            <rect x="8" y="10" width="1104" height="172" rx="14" fill="#f8fafc" stroke="#e2e8f0" stroke-dasharray="5 4" />
+            <text x="22" y="25" font-size="10.5" font-weight="700" fill="#64748b">上行链路（Host 控制面 → 图/多流编排）</text>
+            <rect x="8" y="200" width="1104" height="174" rx="14" fill="#f8fafc" stroke="#e2e8f0" stroke-dasharray="5 4" />
+            <text x="22" y="216" font-size="10.5" font-weight="700" fill="#64748b">下行链路（多卡并行计算 → UB 融合输出与 KV 回流）</text>
+
+            <!-- Entry Pill: HTTP Prompt -->
+            <g id="node-in" class="val-svg-node">
+              <rect x="16" y="68" width="84" height="72" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+              <text x="58" y="92" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1d4ed8">HTTP</text>
+              <text x="58" y="109" text-anchor="middle" font-size="11.5" font-weight="800" fill="#0f172a">Prompt</text>
+              <text x="58" y="128" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#334155">[B, S]</text>
+            </g>
+
+            <!-- Exit Pill: Output Token -->
+            <g id="node-out" class="val-svg-node">
+              <rect x="16" y="260" width="84" height="72" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
+              <text x="58" y="284" text-anchor="middle" font-size="11.5" font-weight="800" fill="#047857">Stream</text>
+              <text x="58" y="301" text-anchor="middle" font-size="11.5" font-weight="800" fill="#0f172a">输出 Token</text>
+              <text x="58" y="320" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#334155">SSE / Next</text>
+            </g>
+
+            <!-- Edges -->
+            <path id="edge-in1" class="val-svg-edge" d="M 100 104 L 124 104" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#arr-blue)" />
+            <path id="edge-12" class="val-svg-edge" d="M 422 104 L 454 104" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#arr-blue)" />
+            <path id="edge-23" class="val-svg-edge" d="M 752 104 L 784 104" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#arr-violet)" />
+            <path id="edge-34" class="val-svg-edge" d="M 944 174 L 944 218" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#arr-violet)" />
+            <path id="edge-45" class="val-svg-edge" d="M 786 296 L 754 296" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#arr-amber)" />
+            <path id="edge-56" class="val-svg-edge" d="M 456 296 L 424 296" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#arr-emerald)" />
+            <path id="edge-6out" class="val-svg-edge" d="M 126 296 L 102 296" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#arr-emerald)" />
+            <path id="edge-61" class="val-svg-edge" d="M 274 222 L 274 176" fill="none" stroke="#047857" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arr-emerald)" />
+
+            <!-- Feedback loop pill -->
+            <g id="node-loop-lbl" class="val-svg-node">
+              <rect x="176" y="185" width="196" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.2" />
+              <text x="274" y="200" text-anchor="middle" font-size="10.8" font-weight="700" fill="#047857">↑ Decode 写回 KV · 续算下一 Token</text>
+            </g>
+
+            <!-- STEP 1 Card -->
+            <g id="node-s1" class="val-svg-node">
+              <a class="hero-svg-link" href="modules/scheduling.html">
+                <rect class="card-bg" x="126" y="34" width="296" height="140" rx="12" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.7" />
+                <rect x="126" y="34" width="296" height="28" rx="12" fill="#eff6ff" />
+                <rect x="126" y="50" width="296" height="12" fill="#eff6ff" />
+                <text x="139" y="52" font-size="11.5" font-weight="800" fill="#1d4ed8">STEP 01 · 请求进队与调度</text>
+                <text class="card-go" x="408" y="52" text-anchor="end" font-size="11" font-weight="700" fill="#1d4ed8">调度模块 ↗</text>
+                <text x="139" y="84" font-size="14" font-weight="800" fill="#0f172a">V1 / Ascend 定制 Scheduler</text>
+                <text x="139" y="106" font-size="11.8" fill="#334155">• 按 ms / mbt 分块拼批，决定 P/D 混合工作量</text>
+                <text x="139" y="125" font-size="11.8" fill="#334155">• Block Table 分配物理 KV 块与前缀缓存命中</text>
+                <rect x="139" y="140" width="88" height="22" rx="6" fill="#f1f5f9" stroke="#cbd5e1" />
+                <text x="183" y="155" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#334155">NPUPlatform</text>
+                <rect x="234" y="140" width="108" height="22" rx="6" fill="#eff6ff" stroke="#bfdbfe" />
+                <text x="288" y="155" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#1d4ed8">HardwareProfile</text>
+              </a>
+            </g>
+
+            <!-- STEP 2 Card -->
+            <g id="node-s2" class="val-svg-node">
+              <a class="hero-svg-link" href="modules/scheduling.html#sec-mrv2">
+                <rect class="card-bg" x="456" y="34" width="296" height="140" rx="12" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.7" />
+                <rect x="456" y="34" width="296" height="28" rx="12" fill="#eff6ff" />
+                <rect x="456" y="50" width="296" height="12" fill="#eff6ff" />
+                <text x="469" y="52" font-size="11.5" font-weight="800" fill="#1d4ed8">STEP 02 · 运行时总线</text>
+                <text class="card-go" x="738" y="52" text-anchor="end" font-size="11" font-weight="700" fill="#1d4ed8">MRv2 详解 ↗</text>
+                <text x="469" y="84" font-size="14" font-weight="800" fill="#0f172a">MRv2 与 ForwardContext</text>
+                <text x="469" y="106" font-size="11.8" fill="#334155">• NPUModelRunner 异步准备输入与页表映射</text>
+                <text x="469" y="125" font-size="11.8" fill="#334155">• 挂好 ForwardContext 快递单：图档位/通信/元数据</text>
+                <rect x="469" y="140" width="96" height="22" rx="6" fill="#f1f5f9" stroke="#cbd5e1" />
+                <text x="517" y="155" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#334155">Async Prepare</text>
+                <rect x="572" y="140" width="112" height="22" rx="6" fill="#eff6ff" stroke="#bfdbfe" />
+                <text x="628" y="155" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#1d4ed8">Attn Metadata</text>
+              </a>
+            </g>
+
+            <!-- STEP 3 Card -->
+            <g id="node-s3" class="val-svg-node">
+              <a class="hero-svg-link" href="modules/features-graph-stream.html">
+                <rect class="card-bg" x="786" y="34" width="314" height="140" rx="12" fill="#ffffff" stroke="#6d28d9" stroke-width="1.7" />
+                <rect x="786" y="34" width="314" height="28" rx="12" fill="#f5f3ff" />
+                <rect x="786" y="50" width="314" height="12" fill="#f5f3ff" />
+                <text x="799" y="52" font-size="11.5" font-weight="800" fill="#6d28d9">STEP 03 · 图模式与多流加速</text>
+                <text class="card-go" x="1086" y="52" text-anchor="end" font-size="11" font-weight="700" fill="#6d28d9">图与多流 ↗</text>
+                <text x="799" y="84" font-size="14" font-weight="800" fill="#0f172a">ACLGraph + 多流重叠 / DBO</text>
+                <text x="799" y="106" font-size="11.8" fill="#334155">• FULL / PIECEWISE 回放消除 CPU 逐算子下发气泡</text>
+                <text x="799" y="125" font-size="11.8" fill="#334155">• 双流 Overlap / DBO 掩盖延迟，小批动态门控防反噬</text>
+                <rect x="799" y="140" width="66" height="22" rx="6" fill="#f5f3ff" stroke="#ddd6fe" />
+                <text x="832" y="155" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#6d28d9">FX Pass</text>
+                <rect x="872" y="140" width="94" height="22" rx="6" fill="#f1f5f9" stroke="#cbd5e1" />
+                <text x="919" y="155" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#334155">Static Kernel</text>
+                <rect x="973" y="140" width="76" height="22" rx="6" fill="#fff1f2" stroke="#fecdd3" />
+                <text x="1011" y="155" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#be123c">PR #23346</text>
+              </a>
+            </g>
+
+            <!-- STEP 4 Card (Row 2 Right) -->
+            <g id="node-s4" class="val-svg-node">
+              <a class="hero-svg-link" href="modules/features-parallel-quant.html">
+                <rect class="card-bg" x="786" y="222" width="314" height="144" rx="12" fill="#ffffff" stroke="#6d28d9" stroke-width="1.7" />
+                <rect x="786" y="222" width="314" height="28" rx="12" fill="#f5f3ff" />
+                <rect x="786" y="238" width="314" height="12" fill="#f5f3ff" />
+                <text x="799" y="240" font-size="11.5" font-weight="800" fill="#6d28d9">STEP 04 · 并行·量化·投机</text>
+                <text class="card-go" x="1086" y="240" text-anchor="end" font-size="11" font-weight="700" fill="#6d28d9">并行与量化 ↗</text>
+                <text x="799" y="272" font-size="14" font-weight="800" fill="#0f172a">6 维并行 + 低比特量化 + 投机</text>
+                <text x="799" y="294" font-size="11.8" fill="#334155">• TP / DP / EP / SP / PCP / DCP + EPLB 破显存墙</text>
+                <text x="799" y="313" font-size="11.8" fill="#334155">• W8A8 / W4A8MXFP 压榨带宽 + MTP / Eagle 验多词</text>
+                <rect x="799" y="330" width="84" height="22" rx="6" fill="#f5f3ff" stroke="#ddd6fe" />
+                <text x="841" y="345" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#6d28d9">W4A8MXFP</text>
+                <rect x="890" y="330" width="76" height="22" rx="6" fill="#fff1f2" stroke="#fecdd3" />
+                <text x="928" y="345" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#be123c">PR #22872</text>
+                <rect x="973" y="330" width="76" height="22" rx="6" fill="#fff1f2" stroke="#fecdd3" />
+                <text x="1011" y="345" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#be123c">PR #21892</text>
+              </a>
+            </g>
+
+            <!-- STEP 5 Card (Row 2 Center, dual clickable sub-modules: Attention + FusedMoE) -->
+            <g id="node-s5" class="val-svg-node">
+              <rect x="456" y="222" width="296" height="144" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.7" />
+              <rect x="456" y="222" width="296" height="26" rx="12" fill="#fffbeb" />
+              <rect x="456" y="236" width="296" height="12" fill="#fffbeb" />
+              <text x="469" y="239" font-size="11.5" font-weight="800" fill="#b45309">STEP 05 · 核心算子计算（双入口）</text>
+              <text x="739" y="239" text-anchor="end" font-size="10.5" font-weight="700" fill="#b45309">点下方直达</text>
+
+              <a class="hero-svg-link" href="modules/operators-attention.html">
+                <rect class="card-bg" x="465" y="254" width="278" height="49" rx="8" fill="#fffbeb" stroke="#fde68a" stroke-width="1.4" />
+                <text x="476" y="273" font-size="12.5" font-weight="800" fill="#0f172a">Attention 算子族</text>
+                <text class="card-go" x="733" y="273" text-anchor="end" font-size="11" font-weight="700" fill="#b45309">Attention ↗</text>
+                <text x="476" y="293" font-size="11.2" fill="#334155">FIA / MLA 权重吸收 / DSA·HiSparse 16-row / GDN</text>
+              </a>
+
+              <a class="hero-svg-link" href="modules/operators-moe.html">
+                <rect class="card-bg" x="465" y="309" width="278" height="49" rx="8" fill="#fef3c7" stroke="#fcd34d" stroke-width="1.4" />
+                <text x="476" y="328" font-size="12.5" font-weight="800" fill="#0f172a">FusedMoE 通算族</text>
+                <text class="card-go" x="733" y="328" text-anchor="end" font-size="11" font-weight="700" fill="#b45309">FusedMoE ↗</text>
+                <text x="476" y="348" font-size="11.2" fill="#334155">AllGather / AllToAll / MC2 / MegaMoE (0/1/2/3)</text>
+              </a>
+            </g>
+
+            <!-- STEP 6 Card (Row 2 Left) -->
+            <g id="node-s6" class="val-svg-node">
+              <a class="hero-svg-link" href="modules/operators-fusion.html">
+                <rect class="card-bg" x="126" y="222" width="296" height="144" rx="12" fill="#ffffff" stroke="#047857" stroke-width="1.7" />
+                <rect x="126" y="222" width="296" height="28" rx="12" fill="#ecfdf5" />
+                <rect x="126" y="238" width="296" height="12" fill="#ecfdf5" />
+                <text x="139" y="240" font-size="11.5" font-weight="800" fill="#047857">STEP 06 · 融合栈与 KV 闭环</text>
+                <text class="card-go" x="408" y="240" text-anchor="end" font-size="11" font-weight="700" fill="#047857">融合算子栈 ↗</text>
+                <text x="139" y="272" font-size="14" font-weight="800" fill="#0f172a">三层算子融合 + 采样 &amp; KV 流转</text>
+                <text x="139" y="294" font-size="11.8" fill="#334155">• Python → Triton → Ascend C UB 片上直通省 HBM</text>
+                <text x="139" y="313" font-size="11.8" fill="#334155">• 采样输出 Token · Mooncake PD / KV Pool / HiSparse</text>
+                <rect x="139" y="330" width="90" height="22" rx="6" fill="#ecfdf5" stroke="#a7f3d0" />
+                <text x="184" y="345" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#047857">UB On-Chip</text>
+                <rect x="236" y="330" width="114" height="22" rx="6" fill="#f1f5f9" stroke="#cbd5e1" />
+                <text x="293" y="345" text-anchor="middle" font-size="10.5" font-family="ui-monospace,Consolas,monospace" fill="#334155">PD / Pool / Offload</text>
+              </a>
+            </g>
+
+            <!-- Bottom NPU Hardware Substrate Bar -->
+            <rect x="16" y="384" width="1084" height="34" rx="9" fill="#0f172a" />
+            <text x="34" y="405" font-size="11.5" font-weight="700" fill="#93c5fd">昇腾 NPU 硬件底座</text>
+            <text x="166" y="405" font-size="11.2" font-family="ui-monospace,Consolas,monospace" fill="#e2e8f0">Atlas A2 / A3 / A5 (950DT)  ·  Cube + Vector + UB 片上 SRAM  ·  HBM 显存  ·  HCCS / RoCE / HCCL  ·  CANN / ACLNN</text>
+          </svg>
+        </div>
+
+        <div class="val-controls" data-val-controls></div>
+        <div class="val-readout" data-val-readout></div>
+        <div class="step-action-strip" id="journey-action-strip">
+          <div class="step-action-links" id="journey-action-links"></div>
+          <span class="step-action-hint">提示：可直接点击 SVG 卡片跳页，或按键盘 ← / → / Space 控制演播</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         四大支柱学习路线图
+         ================================================================ -->
+    <section class="val-section" id="roadmap">
+      <div class="val-sec-head">
+        <span class="val-sec-num">01</span>
+        <h2>四大支柱学习路线图：原理深剖与真实 PR 闭环</h2>
+        <span class="val-sec-tag">先懂为什么 · 再看源码锚点 · 最后核对 PR 实测</span>
+      </div>
+
+      <!-- 支柱 1 -->
+      <div class="pillar-block">
+        <div class="pillar-head">
+          <span class="pillar-badge blue">支柱 1</span>
+          <h3>调度与执行引擎</h3>
+          <span class="pillar-sub">vLLM 如何接入昇腾并驱动每一轮 Forward</span>
+        </div>
+        <div class="mod-card accent-blue">
+          <div>
+            <div class="mod-card-top">
+              <span class="val-chip blue">模块 1 · 核心入口</span>
+              <span class="mod-meta">modules/scheduling.html</span>
+            </div>
+            <h4><a href="modules/scheduling.html">调度、插件接入与执行全链路：从一条 Request 到一次 NPU Forward</a></h4>
+            <p>
+              讲清 <code>NPUPlatform</code> 插件自动接管与 <code>HardwareProfile</code> 硬件契约如何隔离 A2/A3/A5 差异。
+              拆解 V1 / Ascend 定制 Scheduler 分块拼批、MRv2 异步流水与 <code>set_ascend_forward_context()</code> 快递单，以及混部、Mooncake PD、AscendStore KV Pool 与 HiSparse 四态 KV 生命周期。
+            </p>
+          </div>
+          <div class="mod-tags">
+            <span class="val-chip blue">NPUPlatform</span>
+            <span class="val-chip blue">HardwareProfile</span>
+            <span class="val-chip">定制 Scheduler</span>
+            <span class="val-chip">MRv2 异步执行</span>
+            <span class="val-chip emerald">PD / KV Pool / HiSparse</span>
+          </div>
+          <div class="mod-foot">
+            <span class="mod-meta">含 2 个交互动图：7 步全链路 + 4 态 KV 架构切换</span>
+            <a class="val-btn-go" href="modules/scheduling.html">进入模块 1 →</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 支柱 2 -->
+      <div class="pillar-block">
+        <div class="pillar-head">
+          <span class="pillar-badge violet">支柱 2</span>
+          <h3>特性优化全家桶</h3>
+          <span class="pillar-sub">把 CPU 气泡挤干，把显存墙与带宽墙撞开</span>
+        </div>
+        <div class="val-grid-2">
+          <div class="mod-card accent-violet">
+            <div>
+              <div class="mod-card-top">
+                <span class="val-chip violet">模块 2A · 图与多流</span>
+                <span class="mod-meta">modules/features-graph-stream.html</span>
+              </div>
+              <h4><a href="modules/features-graph-stream.html">图模式 ACLGraph、编译融合与多流重叠</a></h4>
+              <p>
+                看透 ACLGraph 四档模式（NONE / PIECEWISE / FULL / FULL_DECODE_ONLY）如何消灭 Host 下发瓶颈，以及 Breakable / Updatable 图、FX 融合 Pass、Static Kernel 与 XLite 的分工。
+                用双流 Overlap 与 DBO 模拟器直观看懂大 Batch 掩盖收益与小 Batch 切流反噬边界。
+              </p>
+            </div>
+            <div class="mod-tags">
+              <span class="val-chip violet">ACLGraph 全家桶</span>
+              <span class="val-chip">Breakable &amp; Updatable</span>
+              <span class="val-chip">FX Pass / XLite</span>
+              <span class="val-chip rose">多流重叠 &amp; DBO</span>
+            </div>
+            <div class="mod-foot">
+              <span class="mod-meta">含 4 档图模式对比 + 3 场景双流模拟器</span>
+              <a class="val-btn-go" href="modules/features-graph-stream.html">进入模块 2A →</a>
+            </div>
+          </div>
+
+          <div class="mod-card accent-violet">
+            <div>
+              <div class="mod-card-top">
+                <span class="val-chip violet">模块 2B · 并行·投机·量化</span>
+                <span class="mod-meta">modules/features-parallel-quant.html</span>
+              </div>
+              <h4><a href="modules/features-parallel-quant.html">并行切分、投机解码、量化与生态特性</a></h4>
+              <p>
+                一张切片器讲透 TP / DP / EP / SP / PCP / DCP 六维并行与 EPLB 专家负载均衡如何拆分权重与 KV。
+                联动拆解 MTP / Eagle / DSpark / DFlash 投机解码、W8A8 / W4A8MXFP / KV 量化提速逻辑，以及 LoRA、Engram 与 310P 生态适配。
+              </p>
+            </div>
+            <div class="mod-tags">
+              <span class="val-chip violet">TP/DP/EP/SP/PCP/DCP</span>
+              <span class="val-chip">EPLB</span>
+              <span class="val-chip amber">MTP / Eagle / DSpark / DFlash</span>
+              <span class="val-chip emerald">W8A8 / W4A8MXFP / LoRA / 310P</span>
+            </div>
+            <div class="mod-foot">
+              <span class="mod-meta">含 5 维并行切片器 + 投机/MXFP 双播放器</span>
+              <a class="val-btn-go" href="modules/features-parallel-quant.html">进入模块 2B →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 支柱 3 -->
+      <div class="pillar-block">
+        <div class="pillar-head">
+          <span class="pillar-badge amber">支柱 3</span>
+          <h3>核心算子深剖</h3>
+          <span class="pillar-sub">直抵昇腾 Cube / Vector / UB 访存与跨卡通算本质</span>
+        </div>
+        <div class="val-grid-3">
+          <div class="mod-card accent-amber">
+            <div>
+              <div class="mod-card-top">
+                <span class="val-chip amber">模块 3A · Attention</span>
+                <span class="mod-meta">operators-attention.html</span>
+              </div>
+              <h4><a href="modules/operators-attention.html">Attention 算子全家桶</a></h4>
+              <p>
+                对照 FIA / FA3 稠密分页、MLA 权重吸收低秩压缩、DSA / SFA / HiSparse 16-row <code>PA_BSND</code> 稀疏选页与 GDN 线性注意力状态递归。
+                一眼看懂四类架构如何重塑 KV 显存占用与 Decode HBM 带宽压力。
+              </p>
+            </div>
+            <div class="mod-tags">
+              <span class="val-chip amber">FIA / FA3</span>
+              <span class="val-chip">MLA 权重吸收</span>
+              <span class="val-chip violet">DSA / HiSparse 16-row</span>
+              <span class="val-chip emerald">GDN 线性</span>
+            </div>
+            <div class="mod-foot">
+              <span class="mod-meta">4 架构对照 + MLA+DSA 6 步播</span>
+              <a class="val-btn-go" href="modules/operators-attention.html">进入 3A →</a>
+            </div>
+          </div>
+
+          <div class="mod-card accent-amber">
+            <div>
+              <div class="mod-card-top">
+                <span class="val-chip amber">模块 3B · FusedMoE</span>
+                <span class="mod-meta">operators-moe.html</span>
+              </div>
+              <h4><a href="modules/operators-moe.html">FusedMoE 与跨卡通算融合</a></h4>
+              <p>
+                沿 Router 路由 → TokenDispatcher 分发 → GroupedMatmul 专家计算 → Combine 还原拆解 MoE 全链路。
+                深度对比 AllGather、AllToAll、MC2 与 MegaMoE（<code>enable_fused_mc2=0/1/2/3</code>）及 SharedExperts 并行重叠取舍。
+              </p>
+            </div>
+            <div class="mod-tags">
+              <span class="val-chip amber">Router / Dispatcher</span>
+              <span class="val-chip violet">AG / AllToAll / MC2</span>
+              <span class="val-chip rose">MegaMoE 0/1/2/3</span>
+              <span class="val-chip">SharedExperts</span>
+            </div>
+            <div class="mod-foot">
+              <span class="mod-meta">4 种通算模式 + 专家流水拆解</span>
+              <a class="val-btn-go" href="modules/operators-moe.html">进入 3B →</a>
+            </div>
+          </div>
+
+          <div class="mod-card accent-emerald">
+            <div>
+              <div class="mod-card-top">
+                <span class="val-chip emerald">模块 3C · 融合算子栈</span>
+                <span class="mod-meta">operators-fusion.html</span>
+              </div>
+              <h4><a href="modules/operators-fusion.html">三层算子栈与片上 UB 融合</a></h4>
+              <p>
+                透视 Python 调度层 → Triton-Ascend（143 个 .py）→ Ascend C / ACLNN（1558 文件）三层协同分工。
+                剖析 5 大高频融合算子如何把中间张量锁在片上 UB SRAM 直通，砍掉多余 HBM 往返。
+              </p>
+            </div>
+            <div class="mod-tags">
+              <span class="val-chip emerald">Python → Triton (143)</span>
+              <span class="val-chip blue">Ascend C / ACLNN (1558)</span>
+              <span class="val-chip amber">HBM / UB 访存</span>
+            </div>
+            <div class="mod-foot">
+              <span class="mod-meta">三层架构图 + 5 大融合算子</span>
+              <a class="val-btn-go" href="modules/operators-fusion.html">进入 3C →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 支柱 4: 实战 PR 馆 -->
+      <div class="pillar-block" id="pillar-pr">
+        <div class="pillar-head">
+          <span class="pillar-badge emerald">支柱 4</span>
+          <h3>实战 PR 馆（个人私仓精华）</h3>
+          <span class="pillar-sub">原理落到真实代码 Diff 与 Atlas A5 实测收益</span>
+        </div>
+
+        <div class="pr-hall-box">
+          <div class="pr-hall-head">
+            <div>
+              <span class="val-chip violet">5 篇源码级 PR 全景拆解 + 3 篇 HiSparse/PCP 深度专题</span>
+              <p>
+                每篇保留真实 commit Diff 批注、架构/时序图与 Atlas A5 (950DT / 950PR) 端到端实测数据，与上方原理模块双向互链。
+              </p>
+            </div>
+            <a class="val-btn-go" href="prs/index.html">进入 PR 实战总馆 →</a>
+          </div>
+
+          <div class="pr-badge-grid">
+            <a class="pr-mini-card" href="prs/pr-23346/index.html">
+              <div>
+                <div class="pr-mini-top">
+                  <span class="pr-num">#23346</span>
+                  <span class="pr-gain">QPS +4.47%</span>
+                </div>
+                <div class="pr-mini-title">A5 Eager 多流动态门控 &amp; DSA Indexer 修复</div>
+                <div class="pr-mini-desc">小批 Eager 8 级 DP-safe 短路防切流气泡反噬，Replay 尾段 -18.1%。</div>
+              </div>
+            </a>
+
+            <a class="pr-mini-card" href="prs/pr-22872/index.html">
+              <div>
+                <div class="pr-mini-top">
+                  <span class="pr-num">#22872</span>
+                  <span class="pr-gain">20K -9.24%</span>
+                </div>
+                <div class="pr-mini-title">W4A8MXFP / PCP=4 高并发原生 AG 优化</div>
+                <div class="pr-mini-desc">异步 O-Proj AG + 零拷贝直通 + 原生 dtype AllGather 与本地预路由扩展至 MXFP。</div>
+              </div>
+            </a>
+
+            <a class="pr-mini-card" href="prs/pr-23855/index.html">
+              <div>
+                <div class="pr-mini-top">
+                  <span class="pr-num">#23855</span>
+                  <span class="pr-gain">TTFT -43.0%</span>
+                </div>
+                <div class="pr-mini-title">DeepSeek-V4.1 HiSparse / SFA 稀疏优化</div>
+                <div class="pr-mini-desc">零 Core 补丁独立适配 + 动态 SWA 打包，262K 并发翻倍（3.29x → 6.69x）。</div>
+              </div>
+            </a>
+
+            <a class="pr-mini-card" href="prs/pr-22716/index.html">
+              <div>
+                <div class="pr-mini-top">
+                  <span class="pr-num">#22716</span>
+                  <span class="pr-gain">并发 9.52x</span>
+                </div>
+                <div class="pr-mini-title">HiSparse 16-Row 子页 PA_BSND 调度/内核</div>
+                <div class="pr-mini-desc">MultipleOf(16) 子页零拷贝重解释 + Staged Prefill / PCP Padding 统一修复，挽回 +11.1% KV 块。</div>
+              </div>
+            </a>
+
+            <a class="pr-mini-card" href="prs/pr-21892/index.html">
+              <div>
+                <div class="pr-mini-top">
+                  <span class="pr-num">#21892</span>
+                  <span class="pr-gain">14 图全景</span>
+                </div>
+                <div class="pr-mini-title">PCP × HiSparse 协同首个合入设计</div>
+                <div class="pr-mini-desc">12 章全景推演双行布局、KV 跨 rank 通信、命中换入与 Graph/MTP/PD 契约。</div>
+              </div>
+            </a>
+          </div>
+
+          <div class="topic-strip" aria-label="HiSparse 与 PCP 架构专题">
+            <a class="topic-pill-card" href="prs/topics/hisparse.html">
+              <div>
+                <strong>专题 01 · HiSparse 总览与详细机制</strong>
+                <span>13 章 · 9 图 · 四类缓存与异步换入换出因果链</span>
+              </div>
+              <span class="val-chip violet">进入 →</span>
+            </a>
+            <a class="topic-pill-card" href="prs/topics/pcp.html">
+              <div>
+                <strong>专题 02 · PCP 原生设计</strong>
+                <span>8 章 · 1 图 · 头尾切分、KV 交换与混部/PD 边界</span>
+              </div>
+              <span class="val-chip blue">进入 →</span>
+            </a>
+            <a class="topic-pill-card" href="prs/topics/hisparse-pcp.html">
+              <div>
+                <strong>专题 03 · HiSparse + PCP 组合设计</strong>
+                <span>7 章 · 4 图 · 全局控制面与局部 query 叠加契约</span>
+              </div>
+              <span class="val-chip emerald">进入 →</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         底层交互百科直达区 (14 章完整底座)
+         ================================================================ -->
+    <section class="val-section" id="wiki-14">
+      <div class="val-sec-head">
+        <span class="val-sec-num">02</span>
+        <h2>底层交互百科直达区（Inference Wiki · 14 章完整底座）</h2>
+        <span class="val-sec-tag">基于 Tflowers-0129/inference-wiki · 离线双向打通</span>
+      </div>
+
+      <div class="val-fp-banner tone-emerald">
+        <span class="val-fp-label">怎么用这 14 章</span>
+        <div>
+          想从「单轮 token 预算、逐事件 PD 交接、EP 通信时间轴、量化尺度流」动手拨滑块深钻底层细节时，直接点下面对应章节即可切入独立交互模拟器。
+        </div>
+      </div>
+
+      <div class="val-grid-3">
+        <!-- 分组 1: 调度、执行与图模式 (5 章) -->
+        <div class="wiki-group-card accent-blue">
+          <div class="wiki-group-title">
+            <span>执行引擎与图加速</span>
+            <span class="val-chip blue">5 章</span>
+          </div>
+          <ul class="wiki-list">
+            <li class="wiki-item">
+              <a href="wiki/index.html">
+                <span class="wiki-ch-no">01</span>
+                <div class="wiki-ch-body">
+                  <strong>调度、PD 与 KV 总览</strong>
+                  <small>混部逐轮预算实验室 + PD 交接事件播放器</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/execution.html">
+                <span class="wiki-ch-no">02</span>
+                <div class="wiki-ch-body">
+                  <strong>从一轮调度到一次前向</strong>
+                  <small>ModelRunnerV2 输入准备、Metadata 与跨轮接续</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/model-layers.html">
+                <span class="wiki-ch-no">03</span>
+                <div class="wiki-ch-body">
+                  <strong>模型的一层：Attention、FFN 与 MoE</strong>
+                  <small>单层算子分支、权重与 KV 访存账本</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/speculation.html">
+                <span class="wiki-ch-no">04</span>
+                <div class="wiki-ch-body">
+                  <strong>投机解码：调度、元数据与流式时延</strong>
+                  <small>MTP 草稿行排布、验证闭环与异步元数据过渡</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/graph-mode.html">
+                <span class="wiki-ch-no">05</span>
+                <div class="wiki-ch-body">
+                  <strong>图模式：捕获、回放与异步执行</strong>
+                  <small>NONE / PIECEWISE / FULL 逐轮选图与跨流依赖</small>
+                </div>
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 分组 2: 多卡并行、通算与量化 (5 章) -->
+        <div class="wiki-group-card accent-violet">
+          <div class="wiki-group-title">
+            <span>多卡并行、通算流水与量化</span>
+            <span class="val-chip violet">5 章</span>
+          </div>
+          <ul class="wiki-list">
+            <li class="wiki-item">
+              <a href="wiki/load-balancing.html">
+                <span class="wiki-ch-no">06</span>
+                <div class="wiki-ch-body">
+                  <strong>负载均衡：DPLB 与 EPLB</strong>
+                  <small>请求级数据并行均衡与专家级热迁移双层模拟</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/ep-communication.html">
+                <span class="wiki-ch-no">07</span>
+                <div class="wiki-ch-body">
+                  <strong>EP 通信与计算重叠</strong>
+                  <small>AllToAll / MC2 / MegaMoE 算子选择与实测时间轴</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/dbo.html">
+                <span class="wiki-ch-no">08</span>
+                <div class="wiki-ch-body">
+                  <strong>微批次流水（DBO）</strong>
+                  <small>两批 MoE 工作如何乒乓重叠隐藏通信延迟</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/context-parallel.html">
+                <span class="wiki-ch-no">09</span>
+                <div class="wiki-ch-body">
+                  <strong>上下文并行（PCP / DCP）</strong>
+                  <small>超长序列 KV 分片、跨卡 Attention 归并与实测对比</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/quantization.html">
+                <span class="wiki-ch-no">10</span>
+                <div class="wiki-ch-body">
+                  <strong>量化推理：位宽、尺度与算子执行</strong>
+                  <small>激活/权重位宽、量化尺度流与线性层核函数执行</small>
+                </div>
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 分组 3: KV 存储、PD 分离与稀疏卸载 (4 章) -->
+        <div class="wiki-group-card accent-emerald">
+          <div class="wiki-group-title">
+            <span>KV 存储、PD 分离与稀疏卸载</span>
+            <span class="val-chip emerald">4 章</span>
+          </div>
+          <ul class="wiki-list">
+            <li class="wiki-item">
+              <a href="wiki/pd-disaggregation.html">
+                <span class="wiki-ch-no">11</span>
+                <div class="wiki-ch-body">
+                  <strong>PD 分离系统：请求交接与 KV 生命周期</strong>
+                  <small>Pull / Layerwise Push 交接链与源/目标块所有权</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/kv-cache-layouts.html">
+                <span class="wiki-ch-no">12</span>
+                <div class="wiki-ch-body">
+                  <strong>KV 缓存布局与递归状态</strong>
+                  <small>ND / NZ 排布实测、分页块表与 Mamba 递归状态</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/sparse-offload.html">
+                <span class="wiki-ch-no">13</span>
+                <div class="wiki-ch-body">
+                  <strong>稀疏 KV：Decode Offload 与 HiSparse</strong>
+                  <small>多级地址空间、A3 多流与 A5 融合卸载演进</small>
+                </div>
+              </a>
+            </li>
+            <li class="wiki-item">
+              <a href="wiki/kv-pooling.html">
+                <span class="wiki-ch-no">14</span>
+                <div class="wiki-ch-body">
+                  <strong>KV 池化：单机混部与跨机 PD</strong>
+                  <small>外部共享 KV 池命中路径、前缀复用与回写时机</small>
+                </div>
+              </a>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         推荐学习路径速查表 (3 条路径 × 4 步)
+         ================================================================ -->
+    <section class="val-section" id="learning-paths">
+      <div class="val-sec-head">
+        <span class="val-sec-num">03</span>
+        <h2>推荐学习路径速查表：按角色 4 步直达</h2>
+        <span class="val-sec-tag">拒绝迷路 · 选一条线顺着点</span>
+      </div>
+
+      <div class="val-grid-3">
+        <!-- 路径 1 -->
+        <div class="path-card accent-blue">
+          <div>
+            <span class="val-chip blue">约 30 分钟 · 建立全局观</span>
+            <h3>新手 30 分钟通览</h3>
+          </div>
+          <p>不陷代码细节，先打通「调度 → 图加速 → 核心注意力 → 动手玩模拟器」主脉络。</p>
+          <ol class="path-steps">
+            <li>
+              <a href="modules/scheduling.html">
+                <span class="path-num">1</span>
+                <div class="path-step-text">
+                  <strong>模块 1 · 调度与执行全链路</strong>
+                  <small>看懂 Plugin、Scheduler 与 MRv2 怎么配合</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="modules/features-graph-stream.html">
+                <span class="path-num">2</span>
+                <div class="path-step-text">
+                  <strong>模块 2A · 图模式与多流重叠</strong>
+                  <small>看懂为什么 Decode 必须开 ACLGraph 消气泡</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="modules/operators-attention.html">
+                <span class="path-num">3</span>
+                <div class="path-step-text">
+                  <strong>模块 3A · Attention 算子全家桶</strong>
+                  <small>直观对比 FIA / MLA 吸收 / 稀疏注意力</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="wiki/index.html">
+                <span class="path-num">4</span>
+                <div class="path-step-text">
+                  <strong>Wiki 01 · 调度与 PD 交互实验室</strong>
+                  <small>亲手拨动混部预算与 PD 交接事件播放器</small>
+                </div>
+              </a>
+            </li>
+          </ol>
+        </div>
+
+        <!-- 路径 2 -->
+        <div class="path-card accent-amber">
+          <div>
+            <span class="val-chip amber">瓶颈定位 · 吞吐/时延调优</span>
+            <h3>性能调优工程师</h3>
+          </div>
+          <p>聚焦 TTFT / TPOT 瓶颈归因：选对并行维度、量化格式、MoE 通算算子与多流边界。</p>
+          <ol class="path-steps">
+            <li>
+              <a href="modules/features-parallel-quant.html">
+                <span class="path-num">1</span>
+                <div class="path-step-text">
+                  <strong>模块 2B · 并行切片与 MXFP 量化</strong>
+                  <small>实操 6 维并行切片与投机/低比特权衡</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="modules/operators-moe.html">
+                <span class="path-num">2</span>
+                <div class="path-step-text">
+                  <strong>模块 3B · FusedMoE 通算选型</strong>
+                  <small>吃透 AllGather / AllToAll / MC2 / MegaMoE 切换点</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="wiki/ep-communication.html">
+                <span class="path-num">3</span>
+                <div class="path-step-text">
+                  <strong>Wiki 07 · EP 通信与计算重叠</strong>
+                  <small>对照 A5 实测时间轴排查通信裸露与 Padding</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="prs/pr-23346/index.html">
+                <span class="path-num">4</span>
+                <div class="path-step-text">
+                  <strong>PR #23346 · A5 多流气泡反噬实战</strong>
+                  <small>复盘小批量切流负优化诊断与 +4.47% QPS 修复</small>
+                </div>
+              </a>
+            </li>
+          </ol>
+        </div>
+
+        <!-- 路径 3 -->
+        <div class="path-card accent-violet">
+          <div>
+            <span class="val-chip violet">源码贡献 · 算子与架构设计</span>
+            <h3>算子与 PR 贡献者</h3>
+          </div>
+          <p>从三层算子融合到底层稀疏 KV 布局、PCP 协同契约，直接对标高质量上游 PR 写法。</p>
+          <ol class="path-steps">
+            <li>
+              <a href="modules/operators-fusion.html">
+                <span class="path-num">1</span>
+                <div class="path-step-text">
+                  <strong>模块 3C · 三层融合算子栈</strong>
+                  <small>理清 Python / Triton-Ascend / Ascend C 落点边界</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="prs/topics/hisparse.html">
+                <span class="path-num">2</span>
+                <div class="path-step-text">
+                  <strong>专题 01 · HiSparse 详细机制</strong>
+                  <small>建立四类缓存、异步换入换出与回收同步模型</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="prs/pr-22716/index.html">
+                <span class="path-num">3</span>
+                <div class="path-step-text">
+                  <strong>PR #22716 · 16-Row 子页 PA_BSND</strong>
+                  <small>精读零拷贝重解释、PCP Padding 边界与双核 UT</small>
+                </div>
+              </a>
+            </li>
+            <li>
+              <a href="prs/pr-21892/index.html">
+                <span class="path-num">4</span>
+                <div class="path-step-text">
+                  <strong>PR #21892 · PCP × HiSparse 14 图全景</strong>
+                  <small>完整复盘复杂跨模块特性从门禁到合入的工程范式</small>
+                </div>
+              </a>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="portal-footer">
+      <div>
+        <strong>vLLM-Ascend 全景图解与实战学习站</strong> · 源码锚点核验自 <code>vllm-project/vllm-ascend</code> <code>origin/main</code> (<code>5f81808e1</code>) · PR 专属特性均已标注 PR 号
+      </div>
+      <div>
+        底层 14 章交互百科迁移自 <code>Tflowers-0129/inference-wiki</code> (<code>799edfc</code>) · 实战馆整合自个人 PR 拆解与 HiSparse/PCP 专题笔记
+      </div>
+    </footer>
+  </main>
+
+  <script src="shared/player.js"></script>
+  <script>
+  (function () {
+    "use strict";
+
+    var actionLinksEl = document.getElementById("journey-action-links");
+
+    function renderActionLinks(links) {
+      if (!actionLinksEl || !Array.isArray(links)) return;
+      var html = '<span class="val-links-label">本步直达：</span>';
+      for (var i = 0; i < links.length; i++) {
+        var item = links[i];
+        var cls = item.kind === "primary"
+          ? "val-btn-go"
+          : ("val-link-pill " + (item.kind || "mod"));
+        html += '<a class="' + cls + '" href="' + item.href + '">' + item.label + "</a>";
+      }
+      actionLinksEl.innerHTML = html;
+    }
+
+    var steps = [
+      {
+        badge: "Step 1 / 6",
+        title: "请求进队与调度：把 HTTP Prompt 拆成物理 KV 块与本轮工作量",
+        caption: "用户请求进入引擎后，V1 / Ascend 定制 Scheduler 按 max_num_seqs 与 max_num_batched_tokens 切分本轮 P/D 混合批次，并在 Block Table 中分配物理 KV 块或复用前缀缓存，决定这一步到底要算哪些 Token。",
+        tensorLabel: "Step 1 · 调度输出与状态",
+        tensor: [
+          "HTTP Prompt: [B, S]  ->  SchedulerOutput",
+          "num_scheduled_tokens = {req_i: chunk_len / 1}",
+          "Block Table: logical_blk -> physical_kv_blk_id"
+        ],
+        metrics: [
+          { value: "ms / mbt", label: "双预算限流", tone: "blue" },
+          { value: "Prefix Hit", label: "前缀块零重算", tone: "emerald" }
+        ],
+        activeIds: ["node-in", "node-s1"],
+        edgeIds: ["edge-in1"],
+        links: [
+          { kind: "primary", href: "modules/scheduling.html", label: "精读 模块 1 · 调度与执行 →" },
+          { kind: "wiki", href: "wiki/index.html", label: "Wiki · 混部调度实验室" }
+        ]
+      },
+      {
+        badge: "Step 2 / 6",
+        title: "MRv2 与 ForwardContext：把输入与全层元数据打包成一张快递单",
+        caption: "NPUModelRunner 在 CPU 侧异步整理 input_ids、位置编码与 Attention 页表，随后把本轮选中的图模式档位、并行通信形态与算子元数据经 set_ascend_forward_context() 挂上 ForwardContext，避免几十层模型重复查表或各自判断。",
+        tensorLabel: "Step 2 · Runner 快递单",
+        tensor: [
+          "NPUModelRunner.prepare_inputs() -> Async H2D",
+          "ForwardContext { num_tokens, graph_mode,",
+          "  attn_metadata, moe_comm_type, mc2_mask }"
+        ],
+        metrics: [
+          { value: "MRv2 Async", label: "CPU/NPU 流水重叠", tone: "blue" },
+          { value: "1 次构建", label: "全层共享上下文", tone: "emerald" }
+        ],
+        activeIds: ["node-s1", "node-s2"],
+        edgeIds: ["edge-12"],
+        links: [
+          { kind: "primary", href: "modules/scheduling.html#sec-mrv2", label: "精读 MRv2 与 ForwardContext →" },
+          { kind: "wiki", href: "wiki/execution.html", label: "Wiki · 从一轮调度到前向" }
+        ]
+      },
+      {
+        badge: "Step 3 / 6",
+        highlightClass: "tone-violet",
+        title: "图模式与多流加速：抹平 CPU 逐算子下发气泡，用双流掩盖延迟",
+        caption: "逐算子 Eager 下发在 Decode 小批时会被 Host 调度拖慢；ACLGraph 通过 FULL / PIECEWISE 捕获回放一次性喂给 NPU，再配合多流 Overlap 与 DBO 掩盖通信延迟——但在超小批纯 Eager 下须由动态门控短路（PR #23346），防止切流反噬。",
+        tensorLabel: "Step 3 · 图档位与多流调度",
+        tensor: [
+          "Uniform Decode -> ACLGraph FULL Replay",
+          "Mixed P/D      -> PIECEWISE + FX Fusion Pass",
+          "Small Eager    -> DP-safe 多流门控短路 (#23346)"
+        ],
+        metrics: [
+          { value: "-28.2%", label: "A5 Device Idle (#23346)", tone: "violet" },
+          { value: "FULL / PW", label: "按本轮形状动态选图", tone: "blue" }
+        ],
+        activeIds: ["node-s2", "node-s3"],
+        edgeIds: ["edge-23"],
+        links: [
+          { kind: "primary", href: "modules/features-graph-stream.html", label: "精读 模块 2A · 图与多流 →" },
+          { kind: "pr", href: "prs/pr-23346/index.html", label: "实战 PR #23346" },
+          { kind: "wiki", href: "wiki/graph-mode.html", label: "Wiki · 图模式" }
+        ]
+      },
+      {
+        badge: "Step 4 / 6",
+        highlightClass: "tone-violet",
+        title: "多维并行、量化与投机：把超大模型与超长序列切给多张昇腾卡",
+        caption: "面对千亿参数与 128K–262K 上下文，TP/DP/EP/SP/PCP/DCP 与 EPLB 把权重、序列和专家分摊到多卡；W8A8 / W4A8MXFP 压低权重访存带宽（PR #22872）；MTP / Eagle 则让一次昂贵的 Decode 前向同时验证多个候选 Token。",
+        tensorLabel: "Step 4 · 切片与压缩形态",
+        tensor: [
+          "Weight/Seq -> TP × DP × EP × PCP/DCP + EPLB",
+          "Quant      -> W8A8 / W4A8MXFP (CEIL Scale)",
+          "SpecDecode -> 1 次 Verify 前向输出 1~K+1 Tokens"
+        ],
+        metrics: [
+          { value: "6 维并行", label: "破显存与算力墙", tone: "violet" },
+          { value: "20K -9.24%", label: "MXFP/PCP 实测 (#22872)", tone: "emerald" }
+        ],
+        activeIds: ["node-s3", "node-s4"],
+        edgeIds: ["edge-34"],
+        links: [
+          { kind: "primary", href: "modules/features-parallel-quant.html", label: "精读 模块 2B · 并行·投机·量化 →" },
+          { kind: "pr", href: "prs/pr-22872/index.html", label: "实战 PR #22872" },
+          { kind: "pr", href: "prs/pr-21892/index.html", label: "实战 PR #21892" },
+          { kind: "wiki", href: "wiki/quantization.html", label: "Wiki · 量化推理" }
+        ]
+      },
+      {
+        badge: "Step 5 / 6",
+        highlightClass: "tone-amber",
+        title: "Attention & FusedMoE 核心计算：全模型耗时最高的两大主战场",
+        caption: "Attention 层按模型形态走 FIA / MLA 权重吸收 / DSA·HiSparse 16-row PA_BSND 稀疏选页或 GDN 线性递归；FusedMoE 层经 Router 路由后，在 AllGather、AllToAll、MC2 与 MegaMoE (enable_fused_mc2=0/1/2/3) 间择优完成跨卡通算融合。",
+        tensorLabel: "Step 5 · 两大算子族数据流",
+        tensor: [
+          "Attn: Q[T,H] × KV_Cache(PA_BSND / Latent) -> O",
+          "MoE : Hidden -> Dispatch(AG/A2A/MC2/MegaMoE)",
+          "      -> GroupedMatmul(Experts) -> Combine"
+        ],
+        metrics: [
+          { value: "4 大 Attn", label: "FIA/MLA/HiSparse/GDN", tone: "amber" },
+          { value: "fused_mc2", label: "0/1/2/3 通算融合演进", tone: "rose" }
+        ],
+        activeIds: ["node-s4", "node-s5"],
+        edgeIds: ["edge-45"],
+        links: [
+          { kind: "primary", href: "modules/operators-attention.html", label: "精读 3A · Attention →" },
+          { kind: "primary", href: "modules/operators-moe.html", label: "精读 3B · FusedMoE →" },
+          { kind: "pr", href: "prs/pr-23855/index.html", label: "实战 PR #23855" },
+          { kind: "wiki", href: "wiki/ep-communication.html", label: "Wiki · EP 通算" }
+        ]
+      },
+      {
+        badge: "Step 6 / 6",
+        highlightClass: "tone-emerald",
+        title: "三层算子融合与 KV 生命周期：片上 UB 直通、采样吐字并回流下一轮",
+        caption: "Python → Triton-Ascend (143 .py) → Ascend C/ACLNN (1558 文件) 把 RMSNorm/RoPE/量化等碎片算子融进 UB 片上 SRAM 直通；采样吐出新 Token 的同时，KV 按需在本地分页、Mooncake PD、AscendStore KV Pool 与 HiSparse 卸载间流转，闭环喂给下一轮 Decode。",
+        tensorLabel: "Step 6 · 融合输出与 KV 闭环",
+        tensor: [
+          "UB Fusion : Norm + Quant / RoPE + KV Write 零多余 HBM",
+          "Sample    : Logits -> Next Token (SSE 流式返回)",
+          "KV Cycle  : Local / Mooncake PD / KV Pool / HiSparse"
+        ],
+        metrics: [
+          { value: "143 + 1558", label: "Triton + Ascend C 算子库", tone: "emerald" },
+          { value: "+11.1% Blk", label: "16-row 子页挽回 (#22716)", tone: "blue" }
+        ],
+        activeIds: ["node-s5", "node-s6", "node-out", "node-loop-lbl"],
+        edgeIds: ["edge-56", "edge-6out", "edge-61"],
+        links: [
+          { kind: "primary", href: "modules/operators-fusion.html", label: "精读 3C · 三层融合算子栈 →" },
+          { kind: "pr", href: "prs/pr-22716/index.html", label: "实战 PR #22716" },
+          { kind: "wiki", href: "wiki/sparse-offload.html", label: "Wiki · 稀疏 KV" },
+          { kind: "wiki", href: "wiki/pd-disaggregation.html", label: "Wiki · PD 分离" }
+        ]
+      }
+    ];
+
+    if (window.VAL && typeof window.VAL.createStepper === "function") {
+      window.VAL.createStepper("#stage-token-journey", {
+        steps: steps,
+        defaultSpeedMs: 2600,
+        loop: true,
+        onRender: function (step) {
+          if (step && step.links) {
+            renderActionLinks(step.links);
+          }
+        }
+      });
+    }
+  })();
+  </script>
+</body>
+</html>

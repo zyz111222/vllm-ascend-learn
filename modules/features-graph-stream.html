@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>模块 2A：图模式 ACLGraph、编译融合与多流重叠 · vLLM-Ascend 第一性原理手册</title>
+  <link rel="stylesheet" href="../shared/theme.css" />
+</head>
+<body>
+  <div class="val-progress-track"><div class="val-progress-bar"></div></div>
+
+  <!-- Global Topbar -->
+  <header class="val-topbar">
+    <div class="val-topbar-inner">
+      <div class="val-brand">
+        <a class="val-home-btn" href="../index.html">← 学习总门户</a>
+        <span class="val-mod-badge">模块 2A · 图与多流优化</span>
+      </div>
+      <nav class="val-nav-links" aria-label="全站导航">
+        <a href="scheduling.html">1 调度与执行</a>
+        <a class="active" href="features-graph-stream.html">2A 图与多流</a>
+        <a href="features-parallel-quant.html">2B 并行·投机·量化</a>
+        <a href="operators-attention.html">3A Attention</a>
+        <a href="operators-moe.html">3B FusedMoE</a>
+        <a href="operators-fusion.html">3C 融合算子栈</a>
+        <a class="nav-wiki" href="../wiki/index.html">Wiki 14章</a>
+        <a class="nav-pr" href="../prs/index.html">PR 实战馆</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="val-shell">
+    <!-- Left Sticky TOC -->
+    <aside class="val-toc" aria-label="本章目录">
+      <div class="val-toc-title">本模块导航</div>
+      <ul>
+        <li><a href="#sec-bubble">01 第一性原理：下发气泡</a></li>
+        <li><a href="#sec-aclgraph">02 ACLGraph 全家桶与生命周期</a></li>
+        <li><a href="#sec-fusion-xlite">03 图融合、Static Kernel 与 XLite</a></li>
+        <li><a href="#sec-multistream">04 多流重叠、DBO 与反转边界</a></li>
+      </ul>
+      <div class="val-toc-sep"></div>
+      <div class="val-toc-foot">
+        源码对齐 <code>origin/main</code> (<code>5f81808e1</code>)<br />
+        含 PR <code>#23346</code> 专题标注与 2 个交互动画
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <main class="val-main">
+      <!-- Hero -->
+      <section class="val-hero">
+        <span class="val-kicker">Module 2A · ACLGraph, Compilation Fusion &amp; Multistream Overlap</span>
+        <h1>图模式 ACLGraph、编译融合与多流重叠：把每一微秒气泡从流水线里挤干</h1>
+        <p class="val-hero-lead">
+          Decode 阶段 NPU 算得太快，反而是 CPU 逐个发射小算子拖垮了整条流水线。
+          vLLM-Ascend 用「整图录播消气泡 + FX 融合减访存 + 静态编译免 Tiling + 多流重叠藏旁路」四板斧压榨每微秒硬件潜能，同时在物理反转边界处及时刹车。
+        </p>
+        <div class="val-stat-grid">
+          <div class="val-stat">
+            <div class="val-stat-val">20~50μs vs ~5μs</div>
+            <div class="val-stat-lbl">CPU 单算子下发 vs NPU 实际执行</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">4+2 Graph 形态</div>
+            <div class="val-stat-lbl">FULL / PIECEWISE / Breakable / Updatable</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">FX + Static + XLite</div>
+            <div class="val-stat-lbl">图融合改写 · 静态核预编译 · 轻量直通</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">Stream + DBO</div>
+            <div class="val-stat-lbl">双流藏旁路/通信 · ≤512 门控反转</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 1: 第一性原理：CPU Launch Bound 气泡 + 交互动图 1
+           ================================================================ -->
+      <section class="val-section" id="sec-bubble">
+        <div class="val-sec-head">
+          <span class="val-sec-num">01</span>
+          <h2>第一性原理：CPU Launch Bound 气泡是怎么吃掉一半算力的？</h2>
+          <span class="val-sec-tag">Host 下发瓶颈 · 整图录播 · 动态局部更新</span>
+        </div>
+
+        <div class="val-fp-banner tone-rose">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>为什么 Decode 阶段 NPU 经常「算完歇着等」？</strong>
+            小 Batch 下单算子在昇腾 AICore 上只跑 <code>3~8 μs</code>，但 Host 走完 Python → PyTorch → CANN → ACL 发射一次却要 <code>20~50 μs</code>——CPU 喊口令赶不上 NPU 干活，流水线满屏都是空闲气泡！
+          </div>
+        </div>
+
+        <div class="val-grid-3">
+          <div class="val-card accent-rose">
+            <h3><span class="val-chip rose">痛点</span> Eager 逐算子发射</h3>
+            <p>
+              60+ 层模型单步触发上千个小算子。CPU 串行下发跟不上 NPU 消费节奏，相邻算子间出现大段空白 IDLE 气泡。
+            </p>
+          </div>
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">破局</span> ACLGraph 整图录播</h3>
+            <p>
+              把固定 Shape 的整条算子链录进 NPU 指令图；运行时 CPU 只需 1 次 <code>replay()</code>，NPU 自己一口气无缝跑完。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3><span class="val-chip emerald">进阶</span> 切段与原地热更新</h3>
+            <p>
+              遇到变长 Attention 或投机分支无法整图时，靠 <code>Breakable</code> 切段 + <code>UpdatableGraph</code> 原地改参，避免退回纯 Eager。
+            </p>
+          </div>
+        </div>
+
+        <!-- INTERACTIVE STAGE 1: ACLGraph Timeline Switcher -->
+        <div class="val-stage" id="stage-aclgraph">
+          <div class="val-stage-head">
+            <div class="val-stage-title">
+              <span>交互动图 1 · CPU / NPU 执行时间轴：4 种图模式气泡实景对比</span>
+              <span class="val-stage-pill">4 档位一键切换</span>
+            </div>
+            <div class="val-legend">
+              <span class="val-legend-item"><span class="val-dot amber"></span>CPU 下发 / 改参</span>
+              <span class="val-legend-item"><span class="val-dot blue"></span>NPU 静态录图算子</span>
+              <span class="val-legend-item"><span class="val-dot violet"></span>动态/Eager 算子</span>
+              <span class="val-legend-item"><span class="val-dot rose"></span>NPU 空转气泡</span>
+            </div>
+          </div>
+          <div class="val-scenario-bar" data-val-scenarios></div>
+          <div class="val-svg-wrap">
+            <svg viewBox="0 0 980 295" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Eager、PIECEWISE、FULL ACLGraph 与 Breakable Updatable 时间轴对比">
+              <defs>
+                <marker id="ag-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+                </marker>
+                <marker id="ag-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+                </marker>
+                <marker id="ag-arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+                </marker>
+                <marker id="ag-arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+                </marker>
+              </defs>
+
+              <!-- Shared Swimlane Backdrop -->
+              <rect x="14" y="14" width="952" height="96" rx="12" fill="#fffbeb" stroke="#fde68a" />
+              <text x="28" y="36" font-size="11.5" font-weight="750" fill="#92400e">CPU HOST 轨 · Python / PyTorch / CANN 算子发射</text>
+
+              <rect x="14" y="138" width="952" height="114" rx="12" fill="#eff6ff" stroke="#bfdbfe" />
+              <text x="28" y="160" font-size="11.5" font-weight="750" fill="#1e3a8a">ASCEND NPU 轨 · AICore / Vector 实际执行</text>
+
+              <!-- Time Axis -->
+              <line x1="36" y1="274" x2="948" y2="274" stroke="#94a3b8" stroke-width="1.5" />
+              <text x="36" y="290" font-size="10.5" font-family="monospace" fill="#64748b">0 μs</text>
+              <text x="260" y="290" font-size="10.5" font-family="monospace" fill="#64748b">40 μs</text>
+              <text x="488" y="290" font-size="10.5" font-family="monospace" fill="#64748b">80 μs</text>
+              <text x="716" y="290" font-size="10.5" font-family="monospace" fill="#64748b">120 μs</text>
+              <text x="908" y="290" font-size="10.5" font-family="monospace" fill="#64748b">160 μs →</text>
+
+              <!-- GROUP 1: Eager (Bubbles everywhere) -->
+              <g id="ag-grp-eager">
+                <!-- CPU Launches -->
+                <g id="ag-e-c1" class="val-svg-node">
+                  <rect x="42" y="48" width="144" height="44" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.6" />
+                  <text x="114" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Launch Norm (25μs)</text>
+                  <text x="114" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">PyTorch→ACL</text>
+                </g>
+                <g id="ag-e-c2" class="val-svg-node">
+                  <rect x="202" y="48" width="166" height="44" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.6" />
+                  <text x="285" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Launch Attn (30μs)</text>
+                  <text x="285" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">动态 Tiling + 分发</text>
+                </g>
+                <g id="ag-e-c3" class="val-svg-node">
+                  <rect x="384" y="48" width="160" height="44" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.6" />
+                  <text x="464" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Launch MoE (28μs)</text>
+                  <text x="464" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">Router+GMM 逐个发</text>
+                </g>
+                <g id="ag-e-c4" class="val-svg-node">
+                  <rect x="560" y="48" width="148" height="44" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.6" />
+                  <text x="634" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Launch Add (25μs)</text>
+                  <text x="634" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">串行排队发射</text>
+                </g>
+                <g id="ag-e-c5" class="val-svg-node">
+                  <rect x="724" y="48" width="148" height="44" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.6" />
+                  <text x="798" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Launch Next (25μs)</text>
+                  <text x="798" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">下层继续卡住</text>
+                </g>
+
+                <!-- NPU Tiny Ops + Huge Red Bubbles -->
+                <g id="ag-e-n1" class="val-svg-node">
+                  <rect x="186" y="176" width="38" height="54" rx="7" fill="#6d28d9" stroke="#4c1d95" />
+                  <text x="205" y="207" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">Norm</text>
+                </g>
+                <rect class="val-bubble-anim" x="228" y="176" width="136" height="54" rx="7" fill="#fff1f2" stroke="#be123c" stroke-width="1.6" stroke-dasharray="5 4" />
+                <text x="296" y="200" text-anchor="middle" font-size="11" font-weight="750" fill="#be123c">IDLE 气泡 (23μs)</text>
+                <text x="296" y="218" text-anchor="middle" font-size="9.5" fill="#9f1239">NPU 干等 CPU 发令</text>
+
+                <g id="ag-e-n2" class="val-svg-node">
+                  <rect x="368" y="176" width="56" height="54" rx="7" fill="#6d28d9" stroke="#4c1d95" />
+                  <text x="396" y="207" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">Attn</text>
+                </g>
+                <rect class="val-bubble-anim" x="428" y="176" width="112" height="54" rx="7" fill="#fff1f2" stroke="#be123c" stroke-width="1.6" stroke-dasharray="5 4" />
+                <text x="484" y="200" text-anchor="middle" font-size="11" font-weight="750" fill="#be123c">IDLE 气泡</text>
+                <text x="484" y="218" text-anchor="middle" font-size="9.5" fill="#9f1239">算力闲置</text>
+
+                <g id="ag-e-n3" class="val-svg-node">
+                  <rect x="544" y="176" width="66" height="54" rx="7" fill="#6d28d9" stroke="#4c1d95" />
+                  <text x="577" y="207" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">MoE</text>
+                </g>
+                <rect class="val-bubble-anim" x="614" y="176" width="90" height="54" rx="7" fill="#fff1f2" stroke="#be123c" stroke-width="1.6" stroke-dasharray="5 4" />
+                <text x="659" y="200" text-anchor="middle" font-size="11" font-weight="750" fill="#be123c">IDLE 气泡</text>
+                <text x="659" y="218" text-anchor="middle" font-size="9.5" fill="#9f1239">等 Add 下发</text>
+
+                <g id="ag-e-n4" class="val-svg-node">
+                  <rect x="708" y="176" width="36" height="54" rx="7" fill="#6d28d9" stroke="#4c1d95" />
+                  <text x="726" y="207" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">Add</text>
+                </g>
+                <rect class="val-bubble-anim" x="748" y="176" width="120" height="54" rx="7" fill="#fff1f2" stroke="#be123c" stroke-width="1.6" stroke-dasharray="5 4" />
+                <text x="808" y="200" text-anchor="middle" font-size="11" font-weight="750" fill="#be123c">总耗时 ~148μs</text>
+                <text x="808" y="218" text-anchor="middle" font-size="9.5" fill="#9f1239">有效计算占比仅 ~24%</text>
+
+                <!-- Launch Arrows -->
+                <path id="ag-e-a1" class="val-svg-edge" d="M 186 92 L 198 174" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#ag-arr-amber)" />
+                <path id="ag-e-a2" class="val-svg-edge" d="M 368 92 L 380 174" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#ag-arr-amber)" />
+                <path id="ag-e-a3" class="val-svg-edge" d="M 544 92 L 556 174" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#ag-arr-amber)" />
+                <path id="ag-e-a4" class="val-svg-edge" d="M 708 92 L 718 174" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#ag-arr-amber)" />
+              </g>
+
+              <!-- GROUP 2: PIECEWISE (Subgraph + Eager Attn + Subgraph) -->
+              <g id="ag-grp-piecewise" style="display:none;">
+                <g id="ag-p-c1" class="val-svg-node">
+                  <rect x="42" y="48" width="120" height="44" rx="8" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="102" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Replay Sub-A</text>
+                  <text x="102" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#1d4ed8">1 次发 QKV+Norm</text>
+                </g>
+                <g id="ag-p-c2" class="val-svg-node">
+                  <rect x="210" y="48" width="154" height="44" rx="8" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.6" />
+                  <text x="287" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#4c1d95">Eager Attn (变长)</text>
+                  <text x="287" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#6d28d9">混批/Chunked 放图外</text>
+                </g>
+                <g id="ag-p-c3" class="val-svg-node">
+                  <rect x="404" y="48" width="132" height="44" rx="8" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="470" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Replay Sub-B</text>
+                  <text x="470" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#1d4ed8">1 次发 OProj+MoE</text>
+                </g>
+
+                <!-- NPU Track -->
+                <g id="ag-p-n1" class="val-svg-node">
+                  <rect x="164" y="174" width="128" height="58" rx="8" fill="#1d4ed8" stroke="#1e3a8a" />
+                  <text x="228" y="199" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">Subgraph A</text>
+                  <text x="228" y="218" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#dbeafe">Norm+QKV+RoPE 紧贴</text>
+                </g>
+                <rect class="val-bubble-anim" x="296" y="174" width="64" height="58" rx="7" fill="#fff1f2" stroke="#be123c" stroke-dasharray="4 3" />
+                <text x="328" y="206" text-anchor="middle" font-size="10" font-weight="700" fill="#be123c">小气泡</text>
+
+                <g id="ag-p-n2" class="val-svg-node">
+                  <rect x="364" y="174" width="84" height="58" rx="8" fill="#6d28d9" stroke="#4c1d95" />
+                  <text x="406" y="199" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">Eager Attn</text>
+                  <text x="406" y="218" text-anchor="middle" font-size="9.5" fill="#ede9fe">动态变长</text>
+                </g>
+                <g id="ag-p-n3" class="val-svg-node">
+                  <rect x="454" y="174" width="166" height="58" rx="8" fill="#1d4ed8" stroke="#1e3a8a" />
+                  <text x="537" y="199" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">Subgraph B (零气泡段)</text>
+                  <text x="537" y="218" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#dbeafe">OProj+Norm+MoE+Add</text>
+                </g>
+                <rect x="646" y="178" width="290" height="50" rx="10" fill="#ecfdf5" stroke="#047857" stroke-dasharray="5 4" />
+                <text x="791" y="200" text-anchor="middle" font-size="12" font-weight="750" fill="#065f46">省下 ~48% 端到端时延</text>
+                <text x="791" y="218" text-anchor="middle" font-size="10" fill="#047857">兼容变长 Prefill + Decode 混批，只留 Attention 1 处切口</text>
+
+                <path id="ag-p-a1" class="val-svg-edge" d="M 150 92 L 182 172" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#ag-arr-blue)" />
+                <path id="ag-p-a2" class="val-svg-edge" d="M 340 92 L 382 172" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#ag-arr-violet)" />
+                <path id="ag-p-a3" class="val-svg-edge" d="M 480 92 L 480 172" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#ag-arr-blue)" />
+              </g>
+
+              <!-- GROUP 3: FULL ACLGraph (Zero Bubbles) -->
+              <g id="ag-grp-full" style="display:none;">
+                <g id="ag-f-c1" class="val-svg-node">
+                  <rect x="42" y="46" width="166" height="48" rx="9" fill="#047857" stroke="#065f46" stroke-width="1.8" />
+                  <text x="125" y="68" text-anchor="middle" font-size="12" font-weight="750" fill="#ffffff">1 次 graph.replay()</text>
+                  <text x="125" y="85" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#d1fae5">整模型 60+ 层一口气发出</text>
+                </g>
+                <rect x="234" y="50" width="698" height="40" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-dasharray="5 4" />
+                <text x="583" y="74" text-anchor="middle" font-size="11.5" font-weight="650" fill="#047857">CPU 彻底解放！提前去异步准备下一轮 Step N+1 的调度与元数据</text>
+
+                <!-- NPU Contiguous Zero-Bubble Bar -->
+                <g id="ag-f-n1" class="val-svg-node">
+                  <rect x="134" y="172" width="76" height="60" rx="6" fill="#1d4ed8" stroke="#1e3a8a" />
+                  <text x="172" y="206" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">Norm+QKV</text>
+                </g>
+                <g id="ag-f-n2" class="val-svg-node">
+                  <rect x="212" y="172" width="94" height="60" rx="6" fill="#0284c7" stroke="#0369a1" />
+                  <text x="259" y="206" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">MLA / FIA</text>
+                </g>
+                <g id="ag-f-n3" class="val-svg-node">
+                  <rect x="308" y="172" width="114" height="60" rx="6" fill="#1d4ed8" stroke="#1e3a8a" />
+                  <text x="365" y="206" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">MegaMoE / MC2</text>
+                </g>
+                <g id="ag-f-n4" class="val-svg-node">
+                  <rect x="424" y="172" width="70" height="60" rx="6" fill="#047857" stroke="#065f46" />
+                  <text x="459" y="206" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">Add+Next</text>
+                </g>
+
+                <rect x="520" y="172" width="414" height="60" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
+                <text x="727" y="198" text-anchor="middle" font-size="13" font-weight="800" fill="#065f46">★ 零气泡满速回放 · 总耗时 ~44μs（提速 >3x）</text>
+                <text x="727" y="218" text-anchor="middle" font-size="10.2" fill="#047857">全硬件流水背靠背执行，速度回归 HBM 带宽物理极限</text>
+
+                <path id="ag-f-a1" class="val-svg-edge" d="M 125 94 L 154 170" fill="none" stroke="#047857" stroke-width="2.6" marker-end="url(#ag-arr-emerald)" />
+              </g>
+
+              <!-- GROUP 4: Breakable + Updatable ACLGraph -->
+              <g id="ag-grp-updatable" style="display:none;">
+                <g id="ag-u-c1" class="val-svg-node">
+                  <rect x="42" y="46" width="212" height="48" rx="9" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="148" y="67" text-anchor="middle" font-size="11.5" font-weight="750" fill="#4c1d95">UpdatableGraph 原地改参</text>
+                  <text x="148" y="84" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#6d28d9">ParamProvider → GraphUpdateTask</text>
+                </g>
+                <g id="ag-u-c2" class="val-svg-node">
+                  <rect x="278" y="46" width="136" height="48" rx="9" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="346" y="67" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Replay Seg-1</text>
+                  <text x="346" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#1d4ed8">无需重录整图</text>
+                </g>
+                <g id="ag-u-c3" class="val-svg-node">
+                  <rect x="438" y="46" width="152" height="48" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.6" />
+                  <text x="514" y="67" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Breakable 断点</text>
+                  <text x="514" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">稀疏/投机动态分支</text>
+                </g>
+                <g id="ag-u-c4" class="val-svg-node">
+                  <rect x="614" y="46" width="136" height="48" rx="9" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="682" y="67" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Replay Seg-2</text>
+                  <text x="682" y="84" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#1d4ed8">续接后半段图</text>
+                </g>
+
+                <!-- NPU Track -->
+                <g id="ag-u-n1" class="val-svg-node">
+                  <rect x="278" y="172" width="176" height="60" rx="8" fill="#1d4ed8" stroke="#1e3a8a" />
+                  <text x="366" y="198" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">Segment 1（已原地更新参数）</text>
+                  <text x="366" y="217" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#dbeafe">seq_lens / block_table 热打补丁</text>
+                </g>
+                <g id="ag-u-n2" class="val-svg-node">
+                  <rect x="466" y="172" width="132" height="60" rx="8" fill="#d97706" stroke="#b45309" />
+                  <text x="532" y="198" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">动态断点算子</text>
+                  <text x="532" y="217" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#fef3c7">Breakable 安全绕出</text>
+                </g>
+                <g id="ag-u-n3" class="val-svg-node">
+                  <rect x="610" y="172" width="176" height="60" rx="8" fill="#1d4ed8" stroke="#1e3a8a" />
+                  <text x="698" y="198" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">Segment 2（无缝恢复录图）</text>
+                  <text x="698" y="217" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#dbeafe">后半段继续零气泡回放</text>
+                </g>
+                <rect x="802" y="174" width="142" height="56" rx="9" fill="#f5f3ff" stroke="#c4b5fd" />
+                <text x="873" y="198" text-anchor="middle" font-size="11" font-weight="750" fill="#4c1d95">0 次整图重录</text>
+                <text x="873" y="216" text-anchor="middle" font-size="9.5" fill="#6d28d9">兼得动态性与低气泡</text>
+
+                <path id="ag-u-a1" class="val-svg-edge" d="M 148 94 L 148 122 L 320 122 L 320 170" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#ag-arr-violet)" />
+                <path id="ag-u-a2" class="val-svg-edge" d="M 358 94 L 358 170" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#ag-arr-blue)" />
+                <path id="ag-u-a3" class="val-svg-edge" d="M 514 94 L 532 170" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#ag-arr-amber)" />
+                <path id="ag-u-a4" class="val-svg-edge" d="M 682 94 L 698 170" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#ag-arr-blue)" />
+              </g>
+            </svg>
+          </div>
+          <div class="val-readout" data-val-readout></div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 2: ACLGraph 全家桶与生命周期
+           ================================================================ -->
+      <section class="val-section" id="sec-aclgraph">
+        <div class="val-sec-head">
+          <span class="val-sec-num">02</span>
+          <h2>ACLGraph 全家桶与生命周期：为什么 Warmup 和 Capture 流拓扑必须一致？</h2>
+          <span class="val-sec-tag">compilation/ · ModelAclGraphManager · PR #23346</span>
+        </div>
+
+        <div class="val-fp-banner">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>ACLGraph 的铁律只有两条：「显存地址不变 + 算子与流拓扑不变」。</strong>
+            vLLM-Ascend 按负载动态程度提供 4 种基础档位，并用 <code>Breakable</code> 切段 + <code>UpdatableGraph</code> 局部更新打破静态图束缚。
+          </div>
+        </div>
+
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>图模式 / 组件</th>
+                <th>捕获范围与核心机制</th>
+                <th>典型适用场景</th>
+                <th>源码入口</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="val-chip blue">FULL</span></td>
+                <td>整模型 1 次录成单张静态图，运行时仅 1 次 <code>replay()</code></td>
+                <td>纯 Decode、固定 Padding 档位、极致低 TPOT</td>
+                <td><code>acl_graph.py</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip violet">PIECEWISE</span></td>
+                <td>把动态 Attention 留在图外 Eager，前后线性/MoE 块录成子图</td>
+                <td>变长 Chunked Prefill 混批、不规则序列</td>
+                <td><code>acl_graph.py</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip emerald">FULL_DECODE_ONLY</span></td>
+                <td>仅纯 Decode 步进走 FULL 整图；一旦混入 Prefill 自动切 Eager</td>
+                <td>单实例混部服务默认高性价比策略</td>
+                <td><code>aclgraph_utils.py</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip blue">FULL_AND_PIECEWISE</span></td>
+                <td>Decode 走 FULL 整图，Prefill/混批走 PIECEWISE 子图</td>
+                <td>全阶段压榨气泡，兼顾 TTFT 与 TPOT</td>
+                <td><code>aclgraph_utils.py</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip amber">BreakableACLGraph</span></td>
+                <td><code>BreakableACLGraphWrapper</code> 在动态/投机算子处自动切开整图</td>
+                <td>含稀疏卸载、条件分支或投机验证的复杂模型</td>
+                <td><code>breakable_aclgraph.py</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip violet">UpdatableGraph</span></td>
+                <td>通过 <code>ParamProvider</code> + <code>GraphUpdateTask</code> + <code>register_task</code> 原地更新节点参数</td>
+                <td>变长 <code>seq_lens</code> / <code>slot_mapping</code> 热刷新，免重录</td>
+                <td><code>updatable_graph.py</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="val-grid-3">
+          <div class="val-card accent-amber">
+            <h3><span class="val-chip amber">Stage 1</span> Warmup 预热</h3>
+            <p>
+              先用假数据跑通各档位 Batch，提前分配好 CANN Workspace、显存池与通信缓存，确保 Capture 期零意外内存申请。
+            </p>
+          </div>
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">Stage 2</span> Capture 录图</h3>
+            <p>
+              <code>ModelAclGraphManager</code> 经 <code>model_capture_wrapper</code> 开启 <code>capture_begin()</code>，完整记录所有主/副流算子与 Event 依赖图。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3><span class="val-chip emerald">Stage 3</span> Replay 回放</h3>
+            <p>
+              真实请求到达时仅就地写入固定缓冲，并调用 <code>update_full_graph_params()</code> 刷新元数据后直接 <code>replay()</code>。
+            </p>
+          </div>
+        </div>
+
+        <div class="val-callout">
+          <strong>🔥 PR #23346 真实大坑（Warmup ≠ Capture 流拓扑必炸）：</strong>
+          ACLGraph 要求 Warmup 与 Capture 的主/副流拓扑严格一致；若一侧走单流、另一侧切多流，副流 Event 未预热会直接触发捕获失败或死锁！
+          <br />
+          <em>基线区分：</em><code>aclgraph_capture_scope</code> 与 <code>should_use_multistream_overlap()</code> 属 <strong>PR #23346（未合入 <code>origin/main 5f81808e1</code>）</strong>，在 Warmup/Capture/Piecewise 三处统一锁死图上下文。
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/compilation/acl_graph.py</span> <span class="val-sym">ACLGraphEntry / ACLGraphWrapper / GraphParams / update_full_graph_params()</span> <span class="val-anchor-desc">ACLGraph 缓存条目、捕获包装器与全图参数原地更新</span></li>
+            <li><span class="val-path">vllm_ascend/compilation/breakable_aclgraph.py</span> <span class="val-sym">BreakableACLGraphWrapper</span> <span class="val-anchor-desc">支持在动态算子或特殊分支处可打断切段的 ACLGraph 包装器</span></li>
+            <li><span class="val-path">vllm_ascend/compilation/updatable_graph.py</span> <span class="val-sym">UpdatableGraph / ParamProvider / GraphUpdateTask / register_task</span> <span class="val-anchor-desc">继承 <code>torch.npu.NPUGraph</code> 的图节点参数热更新机制</span></li>
+            <li><span class="val-path">vllm_ascend/worker/v2/aclgraph_utils.py</span> <span class="val-sym">ModelAclGraphManager / AscendGraphManagerMixin / model_capture_wrapper</span> <span class="val-anchor-desc">MRv2 下的 Warmup → Capture → Replay 全生命周期管理</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 3: 图融合 Pass + Static Kernel + XLite
+           ================================================================ -->
+      <section class="val-section" id="sec-fusion-xlite">
+        <div class="val-sec-head">
+          <span class="val-sec-num">03</span>
+          <h2>图融合 Pass、Static Kernel 与 XLite：把算子本身也压到极致</h2>
+          <span class="val-sec-tag">FX Pass · Static Kernel · XLite</span>
+        </div>
+
+        <div class="val-fp-banner tone-emerald">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>ACLGraph 只消除了 CPU 发令气泡，并没有减少算子读写 HBM 的次数！</strong>
+            图融合 Pass 把几个小算子焊成 1 个大算子省带宽；Static Kernel 把固定 Shape 的 Tiling 算在启动前；XLite 直接提供轻量级直通执行引擎绕过框架冗余层。
+          </div>
+        </div>
+
+        <div class="val-grid-3">
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">FX 改写</span> 图融合 Pass</h3>
+            <p>
+              <code>graph_fusion_pass_manager.py</code> 在编译期扫描 PyTorch FX 图，将零散访存算子替换为昇腾融合大算子，大幅削减 HBM 中间张量往返。
+            </p>
+          </div>
+          <div class="val-card accent-amber">
+            <h3><span class="val-chip amber">静默预编</span> Static Kernel</h3>
+            <p>
+              开启 <code>enable_static_kernel</code> 后，经 <code>prepare_static_kernels</code> 为已知 Shape 档位静态编好核函数，彻底免去运行时动态 Tiling 开销。
+            </p>
+          </div>
+          <div class="val-card accent-violet">
+            <h3><span class="val-chip violet">直通引擎</span> XLite 加速路径</h3>
+            <p>
+              <code>XliteWrapper</code> 与 <code>DeepseekV32XliteModel</code> 通过 <code>xlite_graph_config</code> 走极简底层执行图，已支持 <code>mtp / eagle3 / dflash / dspark / draft_model</code>。
+            </p>
+          </div>
+        </div>
+
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>FX 图融合 Pass（<code>compilation/passes/</code>）</th>
+                <th>改写前（多算子多次落 HBM）</th>
+                <th>改写后（1 次融合/消除收益）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>AddRMSNormQuantFusionPass</code></td>
+                <td><code>Residual Add → RMSNorm → Dynamic Quant</code>（3 核 6 次读写）</td>
+                <td>单融合核留在 UB 片上缓冲直出量化张量，HBM 读写骤减</td>
+              </tr>
+              <tr>
+                <td><code>QKNormRopeFusionPass</code></td>
+                <td><code>Q/K RMSNorm → RoPE 旋转位置编码</code></td>
+                <td>Attention 前处理合体为单核，减少小 Vector 算子调度</td>
+              </tr>
+              <tr>
+                <td><code>MatmulReduceScatterFusionPass</code></td>
+                <td><code>Linear GEMM → HCCL ReduceScatter</code>（先算完再发）</td>
+                <td>GEMM 算完一块立刻通信发走，计算与 TP 通信细粒度重叠</td>
+              </tr>
+              <tr>
+                <td><code>MulsAddFusionPass</code></td>
+                <td>连续标量乘法 <code>Mul</code> + <code>Add</code></td>
+                <td>合体消除多余中间张量，降低 Vector 访存带宽占用</td>
+              </tr>
+              <tr>
+                <td><code>AllGatherChunkNoOpCleanupPass</code><br />+ <code>NoOpEliminationPass</code></td>
+                <td>并行切分/拼接链路残留的冗余 <code>AllGather+Chunk</code> 与空节点</td>
+                <td>静态剪枝直接删除无用通信与拷贝，给计算图彻底瘦身</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/compilation/graph_fusion_pass_manager.py</span> <span class="val-sym">passes/norm_quant_fusion_pass.py / qknorm_rope_fusion_pass.py / mm_reduce_scatter_fusion_pass.py</span> <span class="val-anchor-desc">FX 算子融合 Pass 管理器与核心改写规则</span></li>
+            <li><span class="val-path">vllm_ascend/compilation/static_kernel.py</span> <span class="val-sym">initialize_static_kernel_runtime / prepare_static_kernels / release_static_kernels</span> <span class="val-anchor-desc"><code>enable_static_kernel</code> 静态核生命周期管理</span></li>
+            <li><span class="val-path">vllm_ascend/xlite/xlite.py</span> <span class="val-sym">XliteWrapper / StandardXliteModel / DeepseekV32XliteModel</span> <span class="val-anchor-desc">轻量推理直通图路径（含 <code>xlite_model_runner.py</code>）</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 4: 多流重叠、DBO 与物理反转边界 + 交互动图 2
+           ================================================================ -->
+      <section class="val-section" id="sec-multistream">
+        <div class="val-sec-head">
+          <span class="val-sec-num">04</span>
+          <h2>Multistream Overlap、DBO 与物理边界：多流什么时候反而变慢？</h2>
+          <span class="val-sec-tag">双流重叠 · DBO · ≤512 反转门控 · MC2=3</span>
+        </div>
+
+        <div class="val-fp-banner tone-violet">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>多流就像开两个收银台：人多时省一半时间，只有 1 个顾客时来回叫号同步反而更慢！</strong>
+            大 Batch 下把 SharedExpert / DSA Indexer / Engram 或微批通信塞进副流能完美隐藏耗时；小 Batch Eager 下 <code>Event</code> 同步费反超计算本身，而 A5 开 <code>enable_fused_mc2=3</code> 时核内早已融合，外层多流必须主动退场。
+          </div>
+        </div>
+
+        <div class="val-grid-2">
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">旁路多流</span> Multistream Overlap</h3>
+            <p>
+              通过 <code>multistream_overlap_shared_expert</code>（默认 <code>False</code>）、<code>multistream_dsv4_dsa_overlap</code>（默认 <code>True</code>）与 <code>multistream_engram_overlap</code>，把旁路分支挪到副流与主干 Router/MLA 并行跑。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3><span class="val-chip emerald">双微批</span> DBO（Dual-Batch Overlap）</h3>
+            <p>
+              <code>enable_dbo</code> 将单个大 Batch 拆成 Microbatch A / B 两份：当 A 在跨卡做 EP AllToAll 通信时，B 正好喂满 AICore 做计算，用两股流水互相藏住通信长尾。
+            </p>
+          </div>
+        </div>
+
+        <!-- INTERACTIVE STAGE 2: Multistream Overlap Simulator (3-Scenario Stepper) -->
+        <div class="val-stage" id="stage-multistream">
+          <div class="val-stage-head">
+            <div class="val-stage-title">
+              <span>交互动图 2 · 双流 Overlap 模拟器：正收益 vs 小 Batch 负优化 vs 核内融合</span>
+              <span class="val-stage-pill">3 场景 × 4 步分步演练</span>
+            </div>
+            <div class="val-legend">
+              <span class="val-legend-item"><span class="val-dot blue"></span>Stream 0 主干</span>
+              <span class="val-legend-item"><span class="val-dot emerald"></span>Stream 1 副流</span>
+              <span class="val-legend-item"><span class="val-dot amber"></span>Event 同步 / 门控</span>
+              <span class="val-legend-item"><span class="val-dot rose"></span>同步反噬开销</span>
+            </div>
+          </div>
+          <div class="val-scenario-bar" data-val-scenarios></div>
+          <div class="val-svg-wrap">
+            <svg viewBox="0 0 980 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="多流重叠三种物理场景分步模拟">
+              <defs>
+                <marker id="ms-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+                </marker>
+                <marker id="ms-arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+                </marker>
+                <marker id="ms-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+                </marker>
+                <marker id="ms-arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#be123c" />
+                </marker>
+                <marker id="ms-arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+                </marker>
+              </defs>
+
+              <!-- SCENARIO A: Big Batch Prefill (Positive Gain) -->
+              <g id="ms-grp-big">
+                <rect x="16" y="16" width="948" height="114" rx="12" fill="#eff6ff" stroke="#bfdbfe" />
+                <text x="30" y="38" font-size="11.5" font-weight="750" fill="#1e3a8a">Stream 0（主干计算流）· tokens = 4096（大 Batch Prefill）</text>
+
+                <rect x="16" y="154" width="948" height="114" rx="12" fill="#ecfdf5" stroke="#a7f3d0" />
+                <text x="30" y="176" font-size="11.5" font-weight="750" fill="#065f46">Stream 1（重叠副流）· SharedExpert / DSA Indexer 异步并行</text>
+
+                <g id="ms-a-pre" class="val-svg-node">
+                  <rect x="34" y="54" width="136" height="58" rx="9" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="102" y="79" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">RMSNorm + Router</text>
+                  <text x="102" y="98" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#1d4ed8">X: [4096, 7168]</text>
+                </g>
+
+                <g id="ms-a-fork" class="val-svg-node">
+                  <rect x="192" y="106" width="106" height="60" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                  <text x="245" y="131" text-anchor="middle" font-size="11.2" font-weight="750" fill="#92400e">Event 1 Fork</text>
+                  <text x="245" y="150" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">record/wait (~8μs)</text>
+                </g>
+
+                <g id="ms-a-s0" class="val-svg-node">
+                  <rect x="322" y="54" width="320" height="58" rx="9" fill="#1d4ed8" stroke="#1e3a8a" stroke-width="1.8" />
+                  <text x="482" y="79" text-anchor="middle" font-size="12.5" font-weight="750" fill="#ffffff">Dispatch + RoutedMoE + Combine (320μs)</text>
+                  <text x="482" y="98" text-anchor="middle" font-size="10" font-family="monospace" fill="#dbeafe">通信等待与 Cube 计算交替，留出大量并行空隙</text>
+                </g>
+
+                <g id="ms-a-s1" class="val-svg-node">
+                  <rect x="322" y="192" width="276" height="58" rx="9" fill="#047857" stroke="#065f46" stroke-width="1.8" />
+                  <text x="460" y="217" text-anchor="middle" font-size="12.5" font-weight="750" fill="#ffffff">SharedExpert / Indexer (230μs)</text>
+                  <text x="460" y="236" text-anchor="middle" font-size="10" font-family="monospace" fill="#d1fae5">enqueue_gate_up_after_router · 几乎被完全藏住！</text>
+                </g>
+
+                <g id="ms-a-join" class="val-svg-node">
+                  <rect x="668" y="106" width="106" height="60" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                  <text x="721" y="131" text-anchor="middle" font-size="11.2" font-weight="750" fill="#92400e">Event 2 Join</text>
+                  <text x="721" y="150" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#b45309">wait_event (~8μs)</text>
+                </g>
+
+                <g id="ms-a-add" class="val-svg-node">
+                  <rect x="798" y="54" width="146" height="58" rx="9" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="871" y="79" text-anchor="middle" font-size="12" font-weight="750" fill="#4c1d95">Residual Add</text>
+                  <text x="871" y="98" text-anchor="middle" font-size="10" font-family="monospace" fill="#047857">净省 ~214μs (-38%)</text>
+                </g>
+
+                <path id="ms-a-e1" class="val-svg-edge" d="M 170 83 L 320 83" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#ms-arr-blue)" />
+                <path id="ms-a-e2" class="val-svg-edge" d="M 170 96 L 190 120" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#ms-arr-amber)" />
+                <path id="ms-a-e3" class="val-svg-edge" d="M 245 166 L 245 221 L 320 221" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#ms-arr-emerald)" />
+                <path id="ms-a-e4" class="val-svg-edge" d="M 598 221 L 721 221 L 721 168" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#ms-arr-amber)" />
+                <path id="ms-a-e5" class="val-svg-edge" d="M 642 83 L 796 83" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#ms-arr-blue)" />
+                <path id="ms-a-e6" class="val-svg-edge" d="M 774 122 L 798 96" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#ms-arr-violet)" />
+              </g>
+
+              <!-- SCENARIO B: Small Batch Eager <=512 (Negative Gain & PR #23346 Gating) -->
+              <g id="ms-grp-small" style="display:none;">
+                <rect x="16" y="16" width="948" height="114" rx="12" fill="#fff1f2" stroke="#fecdd3" />
+                <text x="30" y="38" font-size="11.5" font-weight="750" fill="#9f1239">反面案例 · 若小 Batch Eager (≤512) 强开双流：同步税 (38μs) &gt; 旁路计算 (12μs) → 负优化！</text>
+
+                <rect x="16" y="154" width="948" height="114" rx="12" fill="#ecfdf5" stroke="#a7f3d0" />
+                <text x="30" y="176" font-size="11.5" font-weight="750" fill="#065f46">PR #23346 门控方案 · should_use_multistream_overlap() == False → 自动收拢回 Stream 0 单流直跑</text>
+
+                <!-- Bad top track -->
+                <g id="ms-b-gate" class="val-svg-node">
+                  <rect x="34" y="54" width="168" height="58" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                  <text x="118" y="77" text-anchor="middle" font-size="11.5" font-weight="750" fill="#92400e">判定 max_tokens_dp</text>
+                  <text x="118" y="96" text-anchor="middle" font-size="10" font-family="monospace" fill="#b45309">T=128 ≤ 512 (Eager)</text>
+                </g>
+
+                <g id="ms-b-tax1" class="val-svg-node">
+                  <rect x="234" y="54" width="176" height="58" rx="9" fill="#ffe4e6" stroke="#be123c" stroke-width="1.8" />
+                  <text x="322" y="77" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">StreamSwitch + Record</text>
+                  <text x="322" y="96" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">Host+Event 税 ~19μs</text>
+                </g>
+                <g id="ms-b-tiny" class="val-svg-node">
+                  <rect x="424" y="54" width="136" height="58" rx="9" fill="#64748b" stroke="#334155" />
+                  <text x="492" y="77" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff">SharedExpert</text>
+                  <text x="492" y="96" text-anchor="middle" font-size="10" font-family="monospace" fill="#e2e8f0">仅耗时 ~12μs</text>
+                </g>
+                <g id="ms-b-tax2" class="val-svg-node">
+                  <rect x="574" y="54" width="176" height="58" rx="9" fill="#ffe4e6" stroke="#be123c" stroke-width="1.8" />
+                  <text x="662" y="77" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">WaitEvent + 回切流</text>
+                  <text x="662" y="96" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">再付 ~19μs → 总 50μs+</text>
+                </g>
+                <rect x="768" y="58" width="174" height="50" rx="8" fill="#ffffff" stroke="#be123c" stroke-dasharray="4 3" />
+                <text x="855" y="80" text-anchor="middle" font-size="11" font-weight="750" fill="#be123c">结果：比单流更慢！</text>
+                <text x="855" y="97" text-anchor="middle" font-size="9.5" fill="#9f1239">Host 下发压力雪上加霜</text>
+
+                <!-- Good bottom track (Gated off) -->
+                <g id="ms-b-g1" class="val-svg-node">
+                  <rect x="234" y="192" width="188" height="58" rx="9" fill="#1d4ed8" stroke="#1e3a8a" stroke-width="1.8" />
+                  <text x="328" y="216" text-anchor="middle" font-size="12" font-weight="750" fill="#ffffff">门控关闭副流分支</text>
+                  <text x="328" y="235" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#dbeafe">跳过 switch / record / wait</text>
+                </g>
+                <g id="ms-b-g2" class="val-svg-node">
+                  <rect x="446" y="192" width="222" height="58" rx="9" fill="#047857" stroke="#065f46" stroke-width="1.8" />
+                  <text x="557" y="216" text-anchor="middle" font-size="12" font-weight="750" fill="#ffffff">Stream 0 顺序紧贴执行</text>
+                  <text x="557" y="235" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#d1fae5">RoutedMoE → SharedExpert (0 Event)</text>
+                </g>
+                <g id="ms-b-res" class="val-svg-node">
+                  <rect x="692" y="192" width="250" height="58" rx="9" fill="#ffffff" stroke="#047857" stroke-width="1.8" />
+                  <text x="817" y="216" text-anchor="middle" font-size="12" font-weight="800" fill="#065f46">★ 省掉 38μs 跨流同步税</text>
+                  <text x="817" y="235" text-anchor="middle" font-size="9.8" fill="#047857">全 DP 统一按 max_tokens 判定防死锁</text>
+                </g>
+
+                <path id="ms-b-e1" class="val-svg-edge" d="M 202 83 L 232 83" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#ms-arr-rose)" />
+                <path id="ms-b-e2" class="val-svg-edge" d="M 118 112 L 118 221 L 232 221" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#ms-arr-amber)" />
+                <path id="ms-b-e3" class="val-svg-edge" d="M 422 221 L 444 221" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#ms-arr-emerald)" />
+                <path id="ms-b-e4" class="val-svg-edge" d="M 668 221 L 690 221" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#ms-arr-emerald)" />
+              </g>
+
+              <!-- SCENARIO C: enable_fused_mc2=3 (In-Kernel MegaMoE Fusion) -->
+              <g id="ms-grp-mc2" style="display:none;">
+                <rect x="16" y="16" width="948" height="156" rx="12" fill="#f5f3ff" stroke="#c4b5fd" />
+                <text x="30" y="38" font-size="11.5" font-weight="750" fill="#4c1d95">Stream 0（单流核内融合）· Atlas A5 enable_fused_mc2 = 3 → megamoe_shared_expert_fusion = True</text>
+
+                <rect x="16" y="190" width="948" height="82" rx="12" fill="#f1f5f9" stroke="#cbd5e1" stroke-dasharray="5 4" />
+                <text x="30" y="214" font-size="11.5" font-weight="750" fill="#64748b">Stream 1（外层副流）· 自动休眠不启用</text>
+                <text x="490" y="248" text-anchor="middle" font-size="11.5" font-weight="650" fill="#475569">既然单个 MegaMoE 核内部已经把 SharedExpert 算力和通信融掉了，外层再开 Stream 1 只会平添同步开销！</text>
+
+                <g id="ms-c-cfg" class="val-svg-node">
+                  <rect x="34" y="58" width="174" height="92" rx="10" fill="#ffffff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="121" y="84" text-anchor="middle" font-size="12" font-weight="750" fill="#4c1d95">配置与硬件判定</text>
+                  <text x="121" y="105" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">enable_fused_mc2=3</text>
+                  <text x="121" y="126" text-anchor="middle" font-size="9.5" fill="#475569">_setup_megamoe_shared_fusion</text>
+                </g>
+
+                <g id="ms-c-kern" class="val-svg-node">
+                  <rect x="242" y="54" width="466" height="102" rx="12" fill="#1e1b4b" stroke="#6d28d9" stroke-width="2.2" />
+                  <text x="475" y="78" text-anchor="middle" font-size="12.5" font-weight="800" fill="#e0e7ff">单一 MegaMoE 融合大核（核内微流水线自动重叠）</text>
+                  <rect x="260" y="90" width="132" height="50" rx="7" fill="#1d4ed8" />
+                  <text x="326" y="112" text-anchor="middle" font-size="10.8" font-weight="700" fill="#ffffff">UB/RDMA Dispatch</text>
+                  <text x="326" y="129" text-anchor="middle" font-size="9.2" fill="#dbeafe">对称内存直传</text>
+                  <rect x="406" y="90" width="144" height="50" rx="7" fill="#047857" />
+                  <text x="478" y="112" text-anchor="middle" font-size="10.8" font-weight="700" fill="#ffffff">Routed ∥ Shared</text>
+                  <text x="478" y="129" text-anchor="middle" font-size="9.2" fill="#d1fae5">AICore 核内并行算</text>
+                  <rect x="564" y="90" width="126" height="50" rx="7" fill="#6d28d9" />
+                  <text x="627" y="112" text-anchor="middle" font-size="10.8" font-weight="700" fill="#ffffff">Combine + Add</text>
+                  <text x="627" y="129" text-anchor="middle" font-size="9.2" fill="#ede9fe">一次写回结果</text>
+                </g>
+
+                <g id="ms-c-out" class="val-svg-node">
+                  <rect x="742" y="58" width="202" height="92" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
+                  <text x="843" y="84" text-anchor="middle" font-size="12" font-weight="800" fill="#065f46">★ 终极低时延形态</text>
+                  <text x="843" y="106" text-anchor="middle" font-size="10.2" fill="#047857">0 外层 Stream Switch</text>
+                  <text x="843" y="126" text-anchor="middle" font-size="10.2" fill="#047857">0 跨流 Event · 完美入整图</text>
+                </g>
+
+                <path id="ms-c-e1" class="val-svg-edge" d="M 208 104 L 240 104" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#ms-arr-violet)" />
+                <path id="ms-c-e2" class="val-svg-edge" d="M 708 104 L 740 104" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#ms-arr-emerald)" />
+              </g>
+            </svg>
+          </div>
+          <div class="val-controls" data-val-controls></div>
+          <div class="val-readout" data-val-readout></div>
+        </div>
+
+        <div class="val-callout info">
+          <strong>✅ 一眼记住多流开关的 3 条物理边界：</strong>
+          ① <strong>大 Batch / Prefill</strong>：计算耗时远大于同步税 → 开 Multistream / DBO 稳赚；
+          ② <strong>纯 Eager 小 Batch（如 A5 ≤512）</strong>：同步税反超计算 → 由动态门控收拢单流（PR #23346，且统一读 <code>max_tokens_across_dp</code> 防止多 DP 决策分叉死锁）；
+          ③ <strong>A5 开启 <code>enable_fused_mc2=3</code></strong>：核内 MegaMoE 已接管 SharedExpert → 不再叠开外层双流。
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点（+ PR #23346 差异标注）</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/ascend_config.py</span> <span class="val-sym">multistream_overlap_shared_expert / multistream_dsv4_dsa_overlap / multistream_engram_overlap / enable_fused_mc2</span> <span class="val-anchor-desc">多流重叠与核内融合总开关定义（<code>enable_fused_mc2=3</code> 启用 MegaMoE 共享专家融合）</span></li>
+            <li><span class="val-path">vllm_ascend/ops/fused_moe/fused_moe.py</span> <span class="val-sym">_can_overlap_sp_shared_with / _prepare_shared_for_router_overlap / enable_dbo</span> <span class="val-anchor-desc">SharedExpert 路由前重叠判定与 DBO 双微批流水调度</span></li>
+            <li><span class="val-path">vllm_ascend/ops/fused_moe/shared_experts.py</span> <span class="val-sym">_setup_megamoe_shared_fusion / prepare_for_router_overlap / enqueue_gate_up_after_router</span> <span class="val-anchor-desc">共享专家的副流排程与 MegaMoE 核内融合切换逻辑</span></li>
+            <li><span class="val-path">vllm_ascend/attention/dsa_v1.py &amp; dsa_v41.py</span> <span class="val-sym">DSA Indexer Multistream Overlap</span> <span class="val-anchor-desc">稀疏注意力 Lightning Indexer 与主干投影的多流并发执行</span></li>
+            <li><span class="val-path">[PR #23346 未合入 5f81808e1]</span> <span class="val-sym">should_use_multistream_overlap() / aclgraph_capture_scope</span> <span class="val-anchor-desc">A5 小批量 Eager ≤512 动态关停多流 + Warmup/Capture 流拓扑一致防线</span></li>
+          </ul>
+        </div>
+
+        <div class="val-links-bar">
+          <span class="val-links-label">延伸精读：</span>
+          <a class="val-link-pill pr" href="../prs/pr-23346/index.html">PR #23346 · A5 小批量多流门控与图捕获一致</a>
+          <a class="val-link-pill wiki" href="../wiki/graph-mode.html">Wiki · 图模式捕获、回放与异步执行</a>
+          <a class="val-link-pill wiki" href="../wiki/dbo.html">Wiki · DBO 微批次流水重叠</a>
+          <a class="val-link-pill pr" href="../prs/index.html">PR 实战馆索引</a>
+        </div>
+      </section>
+
+      <!-- Footer Navigation -->
+      <nav class="val-footer-nav" aria-label="模块切换">
+        <a href="scheduling.html">← 上一模块：1 调度与执行</a>
+        <a href="features-parallel-quant.html">下一模块：2B 并行·投机·量化 →</a>
+      </nav>
+    </main>
+  </div>
+
+  <script src="../shared/player.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      if (!window.VAL) return;
+
+      /* ===== Interactive Stage 1: ACLGraph Mode Timeline Switcher ===== */
+      VAL.createSwitcher("#stage-aclgraph", {
+        allGroups: ["ag-grp-eager", "ag-grp-piecewise", "ag-grp-full", "ag-grp-updatable"],
+        tensorLabel: "当前图模式与运行时开销",
+        scenarios: [
+          {
+            id: "eager",
+            label: "1. Eager（满屏气泡）",
+            badge: "Eager",
+            tone: "rose",
+            headline: "CPU 每 25~30μs 才发 1 个小算子，NPU 算完 5μs 只能干瞪眼",
+            insight: "不录图时，60+ 层模型的上千个小算子必须逐个穿透 Python 与 CANN 调度栈。Decode 小 Batch 下 NPU 一半以上时间都在空闲气泡里空转，吞吐完全卡在 CPU 单核频率上。",
+            showGroups: ["ag-grp-eager"],
+            activeIds: ["ag-e-c1", "ag-e-c2", "ag-e-c3", "ag-e-c4", "ag-e-c5", "ag-e-n1", "ag-e-n2", "ag-e-n3", "ag-e-n4"],
+            edgeIds: ["ag-e-a1", "ag-e-a2", "ag-e-a3", "ag-e-a4"],
+            tensor: ["aclgraph_runtime_mode = NONE", "Host Launch 次数: ~1000+ / step"],
+            metrics: [
+              { label: "NPU 利用率", value: "~24% (气泡多)", tone: "rose" },
+              { label: "单层参考耗时", value: "~148 μs", tone: "rose" },
+              { label: "动态灵活性", value: "最高", tone: "blue" }
+            ]
+          },
+          {
+            id: "piecewise",
+            label: "2. PIECEWISE（切段录图）",
+            badge: "PIECEWISE",
+            tone: "amber",
+            headline: "只把变长 Attention 留给 Eager，前后线性层与 MoE 打包成静态子图",
+            insight: "面对 Chunked Prefill 混批或变长上下文，无法整图录播时采用切段策略：Attention 走动态 Eager，其余固定算子链录进 Subgraph A / B，一次性消除 70% 以上发射气泡。",
+            showGroups: ["ag-grp-piecewise"],
+            activeIds: ["ag-p-c1", "ag-p-c2", "ag-p-c3", "ag-p-n1", "ag-p-n2", "ag-p-n3"],
+            edgeIds: ["ag-p-a1", "ag-p-a2", "ag-p-a3"],
+            tensor: ["aclgraph_runtime_mode = PIECEWISE", "结构: Subgraph A → Eager Attn → Subgraph B"],
+            metrics: [
+              { label: "NPU 利用率", value: "~72%", tone: "amber" },
+              { label: "单层参考耗时", value: "~76 μs (-48%)", tone: "emerald" },
+              { label: "适用负载", value: "Prefill/混批", tone: "blue" }
+            ]
+          },
+          {
+            id: "full",
+            label: "3. FULL ACLGraph（整图零气泡）",
+            badge: "FULL Graph",
+            tone: "emerald",
+            headline: "CPU 1 次 graph.replay() 发射整模型，NPU 背靠背跑满 HBM 带宽",
+            insight: "纯 Decode 阶段按预捕获档位对齐输入缓冲，整模型 60+ 层合为 1 张 ACLGraph。Host 下发耗时压缩到单次 Launch，NPU 气泡清零，CPU 还能提前去异步调度下一轮。",
+            showGroups: ["ag-grp-full"],
+            activeIds: ["ag-f-c1", "ag-f-n1", "ag-f-n2", "ag-f-n3", "ag-f-n4"],
+            edgeIds: ["ag-f-a1"],
+            tensor: ["aclgraph_runtime_mode = FULL", "Host Launch 次数: 1 次 replay() / step"],
+            metrics: [
+              { label: "NPU 利用率", value: "~95% (零气泡)", tone: "emerald" },
+              { label: "单层参考耗时", value: "~44 μs (>3x)", tone: "emerald" },
+              { label: "核心前提", value: "静态地址+同流拓扑", tone: "blue" }
+            ]
+          },
+          {
+            id: "updatable",
+            label: "4. Breakable + Updatable（断点热更新）",
+            badge: "Breakable + Updatable",
+            tone: "violet",
+            headline: "动态参数原地热打补丁 + 复杂算子安全切口，彻底告别整图重录",
+            insight: "UpdatableGraph 通过 ParamProvider / GraphUpdateTask 直接修改图内节点的变长元数据（如 seq_lens / block_table）；遇到稀疏卸载或投机分支时由 BreakableACLGraphWrapper 切出小断点，其余区段照常整图回放。",
+            showGroups: ["ag-grp-updatable"],
+            activeIds: ["ag-u-c1", "ag-u-c2", "ag-u-c3", "ag-u-c4", "ag-u-n1", "ag-u-n2", "ag-u-n3"],
+            edgeIds: ["ag-u-a1", "ag-u-a2", "ag-u-a3", "ag-u-a4"],
+            tensor: ["UpdatableGraph + BreakableACLGraphWrapper", "动作: register_task 原地改参 + 分段回放"],
+            metrics: [
+              { label: "整图重录次数", value: "0 次", tone: "emerald" },
+              { label: "单层参考耗时", value: "~54 μs", tone: "violet" },
+              { label: "适用场景", value: "变长/稀疏/投机", tone: "blue" }
+            ]
+          }
+        ]
+      });
+
+      /* ===== Interactive Stage 2: Multistream Overlap Simulator (3 Scenarios) ===== */
+      VAL.createStepper("#stage-multistream", {
+        defaultSpeedMs: 2100,
+        allScenarioGroups: ["ms-grp-big", "ms-grp-small", "ms-grp-mc2"],
+        tensorLabel: "当前步流状态与耗时收益",
+        scenarios: [
+          {
+            id: "big-prefill",
+            label: "场景 A · 大 Batch Prefill（正收益）",
+            showGroups: ["ms-grp-big"],
+            steps: [
+              {
+                badge: "Step 1/4 · 分叉副流",
+                title: "RMSNorm + Router 完成后打下 Event 1，唤醒 Stream 1",
+                caption: "输入规模大（T=4096），SharedExpert 与 RoutedMoE 互相独立。主干在 Stream 0 记录轻量 Event 1（~8μs），立刻通知副流 Stream 1 同步开工。",
+                tensor: ["tokens = 4096 (>> 512)", "Event 1: Stream 0 record → Stream 1 wait"],
+                highlightClass: "tone-amber",
+                activeIds: ["ms-a-pre", "ms-a-fork"],
+                edgeIds: ["ms-a-e2", "ms-a-e3"],
+                metrics: [
+                  { label: "同步开销", value: "~8 μs", tone: "amber" },
+                  { label: "流数量", value: "2 Streams", tone: "blue" }
+                ]
+              },
+              {
+                badge: "Step 2/4 · 双流齐跑",
+                title: "主干跑 Dispatch/RoutedMoE，副流同步吃掉 SharedExpert / Indexer",
+                caption: "Stream 0 需执行跨卡 Dispatch + RoutedMoE（320μs），期间通信等待空出大量计算资源；Stream 1 顺势并行跑完 SharedExpert / DSA Indexer（230μs）。",
+                tensor: ["Stream 0: Dispatch + RoutedMoE (320μs)", "Stream 1: SharedExpert (230μs ∥ 并行)"],
+                highlightClass: "tone-emerald",
+                activeIds: ["ms-a-s0", "ms-a-s1"],
+                edgeIds: ["ms-a-e1", "ms-a-e3"],
+                metrics: [
+                  { label: "隐藏计算", value: "230 μs", tone: "emerald" },
+                  { label: "Cube 利用率", value: "显著拉升", tone: "blue" }
+                ]
+              },
+              {
+                badge: "Step 3/4 · 汇合同步",
+                title: "Stream 1 提前完工打下 Event 2，主干零阻塞直接汇合",
+                caption: "因为 230μs < 320μs，当 Stream 0 跑完 Combine 来到 Event 2 时，副流结果早已就绪，主干只需极短的 wait_event（~8μs）即可安全读取。",
+                tensor: ["Event 2: Stream 1 record → Stream 0 wait", "等待抖动: ≈ 0 μs"],
+                highlightClass: "tone-amber",
+                activeIds: ["ms-a-s1", "ms-a-join"],
+                edgeIds: ["ms-a-e4", "ms-a-e5"],
+                metrics: [
+                  { label: "汇合开销", value: "~8 μs", tone: "amber" },
+                  { label: "隐藏比例", value: "100% 掩盖", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 4/4 · 收益结算",
+                title: "Residual Add 合并两路输出，净省 ~214μs（总耗时下降 38%）",
+                caption: "串行原本需要 320 + 230 = 550μs，双流仅需 320 + 16 = 336μs！只要被隐藏的旁路计算远大于 16μs 同步费，Multistream 就是绝对正收益。",
+                tensor: ["串行 550μs → 双流 336μs", "净收益 = 230 - 16 = +214μs"],
+                highlightClass: "tone-violet",
+                activeIds: ["ms-a-add", "ms-a-join"],
+                edgeIds: ["ms-a-e5", "ms-a-e6"],
+                metrics: [
+                  { label: "单层净省", value: "+214 μs", tone: "emerald" },
+                  { label: "结论", value: "必须开启", tone: "emerald" }
+                ]
+              }
+            ]
+          },
+          {
+            id: "small-eager",
+            label: "场景 B · 小 Batch Eager ≤512（负优化与门控关闭 · PR #23346）",
+            showGroups: ["ms-grp-small"],
+            steps: [
+              {
+                badge: "Step 1/4 · 规模判定",
+                title: "检测到纯 Eager 模式且 max_tokens_across_dp ≤ 512",
+                caption: "例如 DeepSeek-V4.1 尾段小批量 Eager 回放（T=128）。PR #23346 优先读取跨 DP 最大 Token 数而非本卡局部数，防止不同 DP Rank 做出相反分支决策引发死锁。",
+                tensor: ["max_tokens_across_dp = 128 ≤ 512", "aclgraph_capture_scope = False (纯 Eager)"],
+                highlightClass: "tone-amber",
+                activeIds: ["ms-b-gate"],
+                edgeIds: ["ms-b-e1", "ms-b-e2"],
+                metrics: [
+                  { label: "DP 一致性", value: "防分支死锁", tone: "amber" },
+                  { label: "平台范围", value: "仅 A5 设 512", tone: "blue" }
+                ]
+              },
+              {
+                badge: "Step 2/4 · 负优化解剖",
+                title: "看上方反面轨：强开双流时同步税 (38μs) 竟是计算的 3 倍！",
+                caption: "小 Batch 下 SharedExpert 本身只算 12μs，但 Eager 模式每次 npu_stream_switch + record_event + wait_event 要消耗 ~38μs Host/Device 同步开销——越并发反而越慢！",
+                tensor: ["强开双流代价: 19 + 12 + 19 ≈ 50μs", "单流原本耗时: 仅 ~12μs"],
+                highlightClass: "tone-rose",
+                activeIds: ["ms-b-tax1", "ms-b-tiny", "ms-b-tax2"],
+                edgeIds: ["ms-b-e1"],
+                metrics: [
+                  { label: "跨流同步税", value: "~38 μs", tone: "rose" },
+                  { label: "真实计算", value: "~12 μs", tone: "rose" }
+                ]
+              },
+              {
+                badge: "Step 3/4 · 门控生效",
+                title: "PR #23346 动态返回 False：跳过全部流切换与 Event 调用",
+                caption: "should_use_multistream_overlap() 命中门控后直接返回 False，完全跳过 npu_stream_switch、maybe_record_event 和 wait_event，且在图捕获作用域内保持常开防破坏 ACLGraph。",
+                tensor: ["should_use_multistream_overlap() → False", "动作: 零侵入跳过副流切分"],
+                highlightClass: "tone-blue",
+                activeIds: ["ms-b-gate", "ms-b-g1"],
+                edgeIds: ["ms-b-e2", "ms-b-e3"],
+                metrics: [
+                  { label: "跳过 API", value: "switch/record/wait", tone: "blue" },
+                  { label: "状态", value: "PR #23346 方案", tone: "violet" }
+                ]
+              },
+              {
+                badge: "Step 4/4 · 单流收益结算",
+                title: "全部算子紧贴留在 Stream 0 顺序下发，立省 38μs Host 同步开销",
+                caption: "收拢回单流后，Host 下发队列更短、零跨流等待气泡，小批量 Eager 尾段时延显著回落，同时保护了 310P 与 A2/A3 的既有行为不受影响。",
+                tensor: ["单流总耗时: 省去 ~38μs/层 × 多层累加", "详见: ../prs/pr-23346/index.html"],
+                highlightClass: "tone-emerald",
+                activeIds: ["ms-b-g2", "ms-b-res"],
+                edgeIds: ["ms-b-e3", "ms-b-e4"],
+                metrics: [
+                  { label: "单层减负", value: "-38 μs 同步税", tone: "emerald" },
+                  { label: "结论", value: "小 Eager 必关", tone: "emerald" }
+                ]
+              }
+            ]
+          },
+          {
+            id: "mc2-3",
+            label: "场景 C · enable_fused_mc2=3（核内通算融合）",
+            showGroups: ["ms-grp-mc2"],
+            steps: [
+              {
+                badge: "Step 1/4 · 融合开关检测",
+                title: "Atlas A5 开启 enable_fused_mc2=3，自动激活 MegaMoE 共享专家融合",
+                caption: "ascend_config.py 将 enable_fused_mc2=3 映射为 megamoe_shared_expert_fusion=True，并由 shared_experts.py 里的 _setup_megamoe_shared_fusion 接管执行路径。",
+                tensor: ["enable_fused_mc2 = 3 (A5 专属)", "megamoe_shared_expert_fusion = True"],
+                highlightClass: "tone-violet",
+                activeIds: ["ms-c-cfg"],
+                edgeIds: ["ms-c-e1"],
+                metrics: [
+                  { label: "硬件平台", value: "Atlas A5", tone: "violet" },
+                  { label: "外层副流", value: "自动停用", tone: "blue" }
+                ]
+              },
+              {
+                badge: "Step 2/4 · 单核接管发射",
+                title: "CPU 在 Stream 0 只发 1 个 MegaMoE 融合大核",
+                caption: "不再把 RoutedMoE 和 SharedExpert 拆成两组算子分别丢进 Stream 0 和 Stream 1——整套 Dispatch、路由专家、共享专家、Combine 打包进单次 Kernel Launch。",
+                tensor: ["Stream 0: 1 × MegaMoE_Fused_Kernel", "Stream 1: Idle (0 Launch / 0 Event)"],
+                highlightClass: "tone-blue",
+                activeIds: ["ms-c-cfg", "ms-c-kern"],
+                edgeIds: ["ms-c-e1"],
+                metrics: [
+                  { label: "Host 发射", value: "仅 1 次", tone: "emerald" },
+                  { label: "外层 Event", value: "0 个", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 3/4 · 核内硬件重叠",
+                title: "AICore 与对称内存引擎在核内细粒度并行，免去软件级流同步",
+                caption: "大核内部由硬件自动编排：一边通过 UB/RDMA 对称内存收发路由 Token，一边用空余 Cube 算力同步吃掉 SharedExpert 与本地路由专家，细粒度到 Tile 级别！",
+                tensor: ["核内微流水: UB Dispatch ∥ (Routed + Shared) ∥ Combine", "无 HBM 中间落盘"],
+                highlightClass: "tone-emerald",
+                activeIds: ["ms-c-kern"],
+                edgeIds: ["ms-c-e1", "ms-c-e2"],
+                metrics: [
+                  { label: "重叠粒度", value: "Tile 级核内", tone: "emerald" },
+                  { label: "中间访存", value: "大幅削减", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 4/4 · 终极低时延结算",
+                title: "免双流同步 + 天然友好 FULL ACLGraph，达成 A5 Decode 极致时延",
+                caption: "单流单核不仅消除了外层 Stream Switch 与 Event 开销，更避免了多流录图的拓扑风险，是 A5 平台 Decode 阶段与整图回放的黄金搭档。",
+                tensor: ["组合拳: FULL ACLGraph + enable_fused_mc2=3", "外层 multistream_overlap_shared_expert 无需开启"],
+                highlightClass: "tone-emerald",
+                activeIds: ["ms-c-kern", "ms-c-out"],
+                edgeIds: ["ms-c-e2"],
+                metrics: [
+                  { label: "跨流风险", value: "零风险", tone: "emerald" },
+                  { label: "结论", value: "核内替代外层", tone: "violet" }
+                ]
+              }
+            ]
+          }
+        ]
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>模块 1：调度、插件接入与执行全链路 · vLLM-Ascend 第一性原理手册</title>
+  <link rel="stylesheet" href="../shared/theme.css" />
+</head>
+<body>
+  <div class="val-progress-track"><div class="val-progress-bar"></div></div>
+
+  <!-- Global Topbar -->
+  <header class="val-topbar">
+    <div class="val-topbar-inner">
+      <div class="val-brand">
+        <a class="val-home-btn" href="../index.html">← 学习总门户</a>
+        <span class="val-mod-badge">模块 1 · 调度与执行</span>
+      </div>
+      <nav class="val-nav-links" aria-label="全站导航">
+        <a class="active" href="scheduling.html">1 调度与执行</a>
+        <a href="features-graph-stream.html">2A 图与多流</a>
+        <a href="features-parallel-quant.html">2B 并行·投机·量化</a>
+        <a href="operators-attention.html">3A Attention</a>
+        <a href="operators-moe.html">3B FusedMoE</a>
+        <a href="operators-fusion.html">3C 融合算子栈</a>
+        <a class="nav-wiki" href="../wiki/index.html">Wiki 14章</a>
+        <a class="nav-pr" href="../prs/index.html">PR 实战馆</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="val-shell">
+    <!-- Left Sticky TOC -->
+    <aside class="val-toc" aria-label="本章目录">
+      <div class="val-toc-title">本模块导航</div>
+      <ul>
+        <li><a href="#sec-plugin">01 插件接管与硬件画像</a></li>
+        <li><a href="#sec-scheduler">02 V1 与定制调度器</a></li>
+        <li><a href="#sec-mrv2">03 MRv2 引擎与 ForwardContext</a></li>
+        <li><a href="#sec-kv">04 分布式 KV 生命周期</a></li>
+      </ul>
+      <div class="val-toc-sep"></div>
+      <div class="val-toc-foot">
+        源码对齐 <code>origin/main</code> (<code>5f81808e1</code>)<br />
+        含 2 个可交互数据流动画
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <main class="val-main">
+      <!-- Hero -->
+      <section class="val-hero">
+        <span class="val-kicker">Module 01 · Scheduling, Plugin &amp; MRv2 Execution</span>
+        <h1>调度、插件接入与执行全链路：从一条 Request 到一次 NPU Forward</h1>
+        <p class="val-hero-lead">
+          vLLM 本身面向 GPU 设计，vLLM-Ascend 用「插件接管 + 硬件契约 + 异步 MRv2 + 分布式 KV 路由」四层骨架，
+          把一条 HTTP Prompt 拆成连续微步，零气泡喂进昇腾 A2/A3/A5 算力流水线。
+        </p>
+        <div class="val-stat-grid">
+          <div class="val-stat">
+            <div class="val-stat-val">NPUPlatform</div>
+            <div class="val-stat-lbl">entry_point 自动注册接管 vLLM</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">HardwareProfile</div>
+            <div class="val-stat-lbl">A2 / A3 / A5 能力契约统一抽象</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">MRv2 Async</div>
+            <div class="val-stat-lbl">CPU 算元数据与 NPU 计算流水重叠</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">4 种 KV 形态</div>
+            <div class="val-stat-lbl">混部 / Mooncake PD / KV Pool / HiSparse</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 1: 插件接管与硬件画像
+           ================================================================ -->
+      <section class="val-section" id="sec-plugin">
+        <div class="val-sec-head">
+          <span class="val-sec-num">01</span>
+          <h2>插件接管与硬件画像：vLLM 怎么认出并驾驭昇腾 NPU？</h2>
+          <span class="val-sec-tag">入口注册 · 硬件抽象 · 最小补丁</span>
+        </div>
+
+        <div class="val-fp-banner">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>为什么不能在业务代码里到处写 <code>if is_a5()</code>？</strong>
+            vLLM 主干每天迭代，昇腾又有 310P/A2/A3/A5 多代芯片——必须靠插件入口接管生命周期、靠 <code>HardwareProfile</code> 把芯片差异收敛成策略枚举、再用最小猴补丁对齐尚未开放的钩子。
+          </div>
+        </div>
+
+        <div class="val-grid-2">
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">入口</span> NPUPlatform 自动发现</h3>
+            <p>
+              vLLM 启动时通过 Python <code>vllm.platform_plugins</code> 发现 <code>NPUPlatform</code>。
+              它一次性接管设备类型、<code>NPUWorker</code> 类选择、Attention 后端路由、KV Cache 规格构建及 Triton 覆写。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3><span class="val-chip emerald">画像</span> HardwareProfile 硬件契约</h3>
+            <p>
+              把芯片型号封死在私有字段 <code>_device_type</code>，对外只暴露不可变策略：<code>moe_comm_policy</code>、<code>weight_layout_policy</code>、<code>quantization_backend_family</code> 与 <code>capabilities</code>。
+              业务层只问「支不支持 MegaMoE / NZ 排布」，彻底告别芯片型号硬编码。
+            </p>
+          </div>
+          <div class="val-card accent-amber">
+            <h3><span class="val-chip amber">补丁</span> patch/ 为什么存在？</h3>
+            <p>
+              vLLM 上游部分路径（DP 监控、EPLB、Mamba 状态切分、Speculative / Engram 配置校验）尚无标准插件钩子。
+              <code>vllm_ascend/patch/</code> 集中管理 57 个隔离猴补丁，随上游合入逐步收敛删除，避免分叉整棵 vLLM 代码树。
+            </p>
+          </div>
+          <div class="val-card accent-violet">
+            <h3><span class="val-chip violet">配置</span> AscendConfig 统一开关</h3>
+            <p>
+              所有昇腾专属开关经 <code>--additional-config</code> 解析进 <code>AscendConfig</code>：如 <code>enable_fused_mc2</code>、<code>multistream_overlap_*</code>、<code>enable_static_kernel</code>、<code>xlite_graph_config</code>、<code>eplb_config</code> 与 <code>recompute_scheduler_enable</code>。
+              启动期即校验不兼容组合（如 <code>_fix_incompatible_config</code>）并安全降级。
+            </p>
+          </div>
+        </div>
+
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>硬件代际</th>
+                <th>典型芯片 / Worker 路径</th>
+                <th>HardwareProfile 关键能力差异</th>
+                <th>代表性算子与特性</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="val-chip">Atlas 310P</span></td>
+                <td><code>vllm_ascend/_310p/</code> 独立适配树</td>
+                <td>边缘推理卡，部分算子与图模式受限，独立 KV/Attention/Quant 注册表</td>
+                <td>专用 <code>_310p/worker/v2/model_runner.py</code>、<code>gdn_310</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip blue">Atlas A2 / A3</span></td>
+                <td>标准 <code>NPUWorker</code> + <code>NPUModelRunner</code></td>
+                <td>完整支持 ACLGraph、FIA/MLA/SFA、MC2 (<code>dispatch_ffn_combine</code>)、NZ 权重排布</td>
+                <td>W8A8 / W4A8、Mooncake PD、AscendStore KV Pool、EPLB</td>
+              </tr>
+              <tr>
+                <td><span class="val-chip violet">Atlas A5</span></td>
+                <td>标准 <code>NPUWorker</code> + A5 高阶能力集</td>
+                <td>原生支持 Microscaling (MXFP4/MXFP8)、对称内存 MegaMoE、高带宽 UB/HCCS 互联</td>
+                <td><code>enable_fused_mc2=2/3</code> (MegaMoE)、W4A8MXFP、HiSparse 异步卸载</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/platform.py</span> <span class="val-sym">NPUPlatform</span> <span class="val-anchor-desc">插件总入口、设备可见性收敛、配置校验与后端选择</span></li>
+            <li><span class="val-path">vllm_ascend/device/hardware_profile.py</span> <span class="val-sym">HardwareProfile / get_hardware_profile()</span> <span class="val-anchor-desc">屏蔽 SoC 型号细节的不可变能力与策略契约</span></li>
+            <li><span class="val-path">vllm_ascend/ascend_config.py</span> <span class="val-sym">AscendConfig / init_ascend_config()</span> <span class="val-anchor-desc">解析并校验 <code>additional_config</code> 全部昇腾扩展配置</span></li>
+            <li><span class="val-path">vllm_ascend/patch/platform/</span> <span class="val-sym">patch_engine_core.py / patch_dp_supervisor.py / patch_eplb.py</span> <span class="val-anchor-desc">集中管理 vLLM 上游钩子缺口</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 2: V1 调度器与 Ascend 定制调度
+           ================================================================ -->
+      <section class="val-section" id="sec-scheduler">
+        <div class="val-sec-head">
+          <span class="val-sec-num">02</span>
+          <h2>V1 调度器与 Ascend 定制调度：怎么切分 Token 预算才不饿死谁？</h2>
+          <span class="val-sec-tag">Token Budget · Chunked Prefill · 定制调度器</span>
+        </div>
+
+        <div class="val-fp-banner tone-amber">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>为什么一个 32K 长 Prompt 一进来，正在吐字的所有请求就卡死？</strong>
+            静态批处理等整批结束才换人，V1 Scheduler 把每轮算力折算成固定 <code>max_num_batched_tokens</code> 预算：先给所有 Decode 各留 1 个槽位，剩余预算把长 Prefill 切成块（Chunked Prefill）顺手塞进去。
+          </div>
+        </div>
+
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>调度模块 (<code>vllm_ascend/core/</code>)</th>
+                <th>解决的核心痛点</th>
+                <th>核心机制（一句话）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>vLLM V1 默认 Scheduler</strong><br />+ <code>kv_cache_config_builder.py</code></td>
+                <td>静态批气泡 + 混合 Attention 层块大小冲突</td>
+                <td>统一按 Token Budget 混排 Decode 与 Chunked Prefill，并配合 <code>Prefix Cache</code> 跳过已算前缀块。</td>
+              </tr>
+              <tr>
+                <td><code>recompute_scheduler.py</code><br /><span class="val-chip amber">RecomputeScheduler</span></td>
+                <td>抢占重算 / 细粒度图模式对调度确定性的要求</td>
+                <td>提供 <code>RecomputeScheduler</code> 与 <code>AsyncRecomputeScheduler</code>，在显存紧张或 PD 异常时可控触发重算调度（由 <code>recompute_scheduler_enable</code> 开启）。</td>
+              </tr>
+              <tr>
+                <td><code>dyntra_lb_scheduler.py</code><br /><span class="val-chip blue">DyntraLBRecomputeScheduler</span></td>
+                <td>多 DP Rank 间请求长短不均导致木桶等待</td>
+                <td>动态负载感知均衡调度，减少跨 DP 步调不一致引发的空转等待。</td>
+              </tr>
+              <tr>
+                <td><code>short_request_first_scheduler.py</code> &amp; <code>batch_job_aware_scheduler.py</code></td>
+                <td>交互式短请求被离线长批任务拖垮 TTFT</td>
+                <td>按请求长度或在线/离线批次优先级重排入队顺序，保住交互 SLO。</td>
+              </tr>
+              <tr>
+                <td><code>single_type_kv_cache_manager.py</code> &amp; <code>kv_cache_placement.py</code></td>
+                <td>异构层（全注意力 + 滑窗 + Mamba）显存布局不统一</td>
+                <td>统一分配物理 Block ID 与放置策略，避免混合架构下的显存碎片与块表错位。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/core/recompute_scheduler.py</span> <span class="val-sym">RecomputeScheduler / AsyncRecomputeScheduler</span> <span class="val-anchor-desc">昇腾可重算调度器与异步版本</span></li>
+            <li><span class="val-path">vllm_ascend/core/dyntra_lb_scheduler.py</span> <span class="val-sym">DyntraLB</span> <span class="val-anchor-desc">跨 DP 动态负载均衡调度策略</span></li>
+            <li><span class="val-path">vllm_ascend/core/kv_cache_config_builder.py</span> <span class="val-sym">KV Cache Spec Builder</span> <span class="val-anchor-desc">根据硬件/稀疏/混合层构建统一块配置</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 3: MRv2 执行引擎与 ForwardContext + 交互动图 1
+           ================================================================ -->
+      <section class="val-section" id="sec-mrv2">
+        <div class="val-sec-head">
+          <span class="val-sec-num">03</span>
+          <h2>MRv2 执行引擎与 ForwardContext：怎么把 CPU 准备藏进 NPU 计算里？</h2>
+          <span class="val-sec-tag">MRv2 架构 · 异步流水 · 全局快递单</span>
+        </div>
+
+        <div class="val-fp-banner tone-emerald">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>为什么 v1 ModelRunner 总在步与步之间卡一下？</strong>
+            v1 每步都在 Python 里现拼张量、同步等采样结果回 CPU；MRv2（<code>worker/v2/</code>）把活跃请求表常驻设备端，只传增量 diff，让 CPU 提前算下一轮 <code>InputBatch</code>，再经 <code>set_ascend_forward_context()</code> 把全局决策塞进 <code>ForwardContext</code> 快递单一次下发！
+          </div>
+        </div>
+
+        <div class="val-grid-3">
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">持久状态</span> AscendInputBuffers</h3>
+            <p>
+              <code>worker/v2/input_batch.py</code> 与 <code>states.py</code> 预分配固定显存槽位（<code>input_ids</code>、<code>positions</code>、<code>slot_mapping</code>），同时天然满足 ACLGraph 静态地址约束。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3><span class="val-chip emerald">异步重叠</span> Async Scheduling</h3>
+            <p>
+              第 N 步 NPU 还在算 Forward，CPU 已在调度第 N+1 步；借 <code>early_num_computed_tokens_copy()</code> 提前拷贝计数，做到步间零同步气泡。
+            </p>
+          </div>
+          <div class="val-card accent-violet">
+            <h3><span class="val-chip violet">全局快递单</span> ForwardContext</h3>
+            <p>
+              <code>set_ascend_forward_context()</code> 把 <code>attn_metadata</code>、<code>MoECommType</code>、<code>num_tokens_across_dp</code>、<code>aclgraph_runtime_mode</code>、<code>max_tokens_across_pcp</code> 一次装袋，模型 60+ 层随时 <code>get_forward_context()</code> 取用。
+            </p>
+          </div>
+        </div>
+
+        <!-- INTERACTIVE STAGE 1: End-to-End Stepper -->
+        <div class="val-stage" id="stage-e2e">
+          <div class="val-stage-head">
+            <div class="val-stage-title">
+              <span>交互动图 1 · 一条请求从 HTTP Prompt 到 NPU 输出全链路</span>
+              <span class="val-stage-pill">7 步分步播 · 双场景切换</span>
+            </div>
+            <div class="val-legend">
+              <span class="val-legend-item"><span class="val-dot blue"></span>计算/引擎</span>
+              <span class="val-legend-item"><span class="val-dot amber"></span>调度/通信决策</span>
+              <span class="val-legend-item"><span class="val-dot emerald"></span>KV 显存/块表</span>
+              <span class="val-legend-item"><span class="val-dot violet"></span>Context/采样</span>
+            </div>
+          </div>
+          <div class="val-scenario-bar" data-val-scenarios></div>
+          <div class="val-svg-wrap">
+            <svg viewBox="0 0 980 315" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="调度到MRv2前向全链路数据流">
+              <defs>
+                <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+                </marker>
+                <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+                </marker>
+                <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+                </marker>
+                <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+                </marker>
+              </defs>
+
+              <!-- Zone Backgrounds -->
+              <rect x="10" y="12" width="452" height="290" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4" />
+              <text x="24" y="33" font-size="11.5" font-weight="700" fill="#64748b">CPU HOST · 控制面与增量打包（可与上一步 NPU 重叠）</text>
+
+              <rect x="478" y="12" width="492" height="290" rx="12" fill="#f0f7ff" stroke="#93c5fd" stroke-dasharray="5 4" />
+              <text x="492" y="33" font-size="11.5" font-weight="700" fill="#1d4ed8">ASCEND NPU · 设备执行面与 HBM KV 读写</text>
+
+              <!-- Node 1: HTTP / Queue -->
+              <g id="e2e-n1" class="val-svg-node">
+                <rect x="24" y="52" width="124" height="72" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="1.6" />
+                <text x="86" y="75" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">1. 请求入队</text>
+                <text x="86" y="94" text-anchor="middle" font-size="10.5" fill="#475569">HTTP / Tokenizer</text>
+                <text id="e2e-n1-sub" x="86" y="111" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">Prompt=4096</text>
+              </g>
+
+              <!-- Node 2: Scheduler -->
+              <g id="e2e-n2" class="val-svg-node">
+                <rect x="176" y="52" width="132" height="72" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.6" />
+                <text x="242" y="75" text-anchor="middle" font-size="12.5" font-weight="700" fill="#92400e">2. V1 Scheduler</text>
+                <text x="242" y="94" text-anchor="middle" font-size="10.5" fill="#b45309">Token Budget 切分</text>
+                <text id="e2e-n2-sub" x="242" y="111" text-anchor="middle" font-size="10" font-family="monospace" fill="#92400e">Chunk=2048+64D</text>
+              </g>
+
+              <!-- Node 3: BlockTable & InputBatch -->
+              <g id="e2e-n3" class="val-svg-node">
+                <rect x="334" y="52" width="116" height="72" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.6" />
+                <text x="392" y="75" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">3. BlockTable</text>
+                <text x="392" y="94" text-anchor="middle" font-size="10.5" fill="#047857">逻辑块→物理槽</text>
+                <text id="e2e-n3-sub" x="392" y="111" text-anchor="middle" font-size="10" font-family="monospace" fill="#065f46">slot_mapping[T]</text>
+              </g>
+
+              <!-- Node 4: MRv2 ModelRunner Prepare -->
+              <g id="e2e-n4" class="val-svg-node">
+                <rect x="176" y="178" width="274" height="76" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                <text x="313" y="201" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">4. MRv2 NPUModelRunner (worker/v2)</text>
+                <text x="313" y="220" text-anchor="middle" font-size="10.5" fill="#1d4ed8">增量更新 AscendInputBatch + 异步构建 AttnMetadata</text>
+                <text id="e2e-n4-sub" x="313" y="239" text-anchor="middle" font-size="10" font-family="monospace" fill="#334155">query_start_loc[B+1] · H2D Async Copy</text>
+              </g>
+
+              <!-- Node 5: ForwardContext -->
+              <g id="e2e-n5" class="val-svg-node">
+                <rect x="496" y="52" width="154" height="84" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.6" />
+                <text x="573" y="74" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4c1d95">5. ForwardContext</text>
+                <text x="573" y="93" text-anchor="middle" font-size="10.2" fill="#6d28d9">全局快递单 (ctx 封装)</text>
+                <text id="e2e-n5-sub" x="573" y="110" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#4c1d95">MoECommType=ALLGATHER</text>
+                <text id="e2e-n5-sub2" x="573" y="125" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#4c1d95">cg_mode=NONE</text>
+              </g>
+
+              <!-- Node 6: NPU Forward (Attention + MoE) -->
+              <g id="e2e-n6" class="val-svg-node">
+                <rect x="678" y="52" width="136" height="84" rx="10" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.8" />
+                <text x="746" y="74" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">6. NPU Forward</text>
+                <text x="746" y="93" text-anchor="middle" font-size="10.2" fill="#1d4ed8">FIA/MLA + FusedMoE</text>
+                <text id="e2e-n6-sub" x="746" y="110" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#1e3a8a">X: [2112, 7168]</text>
+                <text x="746" y="125" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#047857">Write KV → HBM</text>
+              </g>
+
+              <!-- Node 7: Sampler & KV Handoff -->
+              <g id="e2e-n7" class="val-svg-node">
+                <rect x="838" y="52" width="118" height="84" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.6" />
+                <text x="897" y="74" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4c1d95">7. Sampler</text>
+                <text x="897" y="93" text-anchor="middle" font-size="10.2" fill="#6d28d9">Logits → Next ID</text>
+                <text id="e2e-n7-sub" x="897" y="110" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#4c1d95">[B, Vocab]→[B]</text>
+                <text x="897" y="125" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#047857">Async 回写状态</text>
+              </g>
+
+              <!-- HBM KV Cache Block -->
+              <g id="e2e-kv" class="val-svg-node">
+                <rect x="610" y="182" width="346" height="72" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.6" />
+                <text x="783" y="204" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">HBM Paged KV Cache / KV Connector</text>
+                <text x="783" y="223" text-anchor="middle" font-size="10.5" fill="#047857">按 slot_mapping 写 K/V · 可同步至 Mooncake PD / KV Pool</text>
+                <text id="e2e-kv-sub" x="783" y="241" text-anchor="middle" font-size="10" font-family="monospace" fill="#065f46">KV Block: [num_blocks, block_size=128, H_kv]</text>
+              </g>
+
+              <!-- Edges -->
+              <path id="e2e-e1" class="val-svg-edge" d="M 148 88 L 174 88" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#arr-amber)" />
+              <path id="e2e-e2" class="val-svg-edge" d="M 308 88 L 332 88" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#arr-emerald)" />
+              <path id="e2e-e3" class="val-svg-edge" d="M 392 124 L 392 176" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#arr-blue)" />
+              <path id="e2e-e4" class="val-svg-edge" d="M 450 216 L 573 216 L 573 138" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#arr-violet)" />
+              <path id="e2e-e5" class="val-svg-edge" d="M 650 94 L 676 94" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#arr-blue)" />
+              <path id="e2e-e6" class="val-svg-edge" d="M 746 136 L 746 180" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#arr-emerald)" />
+              <path id="e2e-e7" class="val-svg-edge" d="M 814 94 L 836 94" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#arr-violet)" />
+              <path id="e2e-e8" class="val-svg-edge" d="M 897 136 L 897 278 L 242 278 L 242 126" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 5" marker-end="url(#arr-amber)" />
+              <text x="560" y="294" text-anchor="middle" font-size="10.2" font-weight="650" fill="#b45309">下一轮循环：Async Scheduling 把采样结果与下一轮准备流水重叠</text>
+            </svg>
+          </div>
+          <div class="val-controls" data-val-controls></div>
+          <div class="val-readout" data-val-readout></div>
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/worker/v2/model_runner.py</span> <span class="val-sym">NPUModelRunner / early_num_computed_tokens_copy()</span> <span class="val-anchor-desc">MRv2 核心执行器与异步调度提前拷贝优化</span></li>
+            <li><span class="val-path">vllm_ascend/worker/v2/input_batch.py</span> <span class="val-sym">AscendInputBuffers / AscendInputBatch</span> <span class="val-anchor-desc">预分配持久化输入槽位与增量批次打包</span></li>
+            <li><span class="val-path">vllm_ascend/worker/v2/block_table.py</span> <span class="val-sym">AscendBlockTables</span> <span class="val-anchor-desc">逻辑块到物理 KV 块 ID 的设备侧映射</span></li>
+            <li><span class="val-path">vllm_ascend/ascend_forward_context.py</span> <span class="val-sym">set_ascend_forward_context() / select_moe_comm_method()</span> <span class="val-anchor-desc">封装整步前向元数据与 <code>MoECommType</code> (0..3) 路由</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 4: 分布式 KV 生命周期 + 交互动图 2
+           ================================================================ -->
+      <section class="val-section" id="sec-kv">
+        <div class="val-sec-head">
+          <span class="val-sec-num">04</span>
+          <h2>分布式 KV 生命周期：混部、PD 分离、KV Pool 与稀疏卸载</h2>
+          <span class="val-sec-tag">Mooncake PD · AscendStore · HiSparse</span>
+        </div>
+
+        <div class="val-fp-banner tone-violet">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>为什么同一个集群里的 KV Cache 要拆出四种去处？</strong>
+            Prefill 是算力密集型（抢 Cube 拖慢 TTFT），Decode 是带宽+容量密集型（挤爆 HBM 拖垮并发）——按场景把 KV 留在本地、跨机直传、下沉共享池或只把 Top-K 热页留 HBM，就是分布式 KV 架构的全部本质。
+          </div>
+        </div>
+
+        <!-- INTERACTIVE STAGE 2: KV Lifecycle Switcher -->
+        <div class="val-stage" id="stage-kv">
+          <div class="val-stage-head">
+            <div class="val-stage-title">
+              <span>交互动图 2 · 四种 KV 架构数据流向实时切换</span>
+              <span class="val-stage-pill">4 场景一键对比</span>
+            </div>
+            <div class="val-legend">
+              <span class="val-legend-item"><span class="val-dot blue"></span>计算节点</span>
+              <span class="val-legend-item"><span class="val-dot emerald"></span>HBM / 池化存储</span>
+              <span class="val-legend-item"><span class="val-dot amber"></span>跨机 RDMA / HCCS</span>
+              <span class="val-legend-item"><span class="val-dot violet"></span>稀疏索引 / 预取</span>
+            </div>
+          </div>
+          <div class="val-scenario-bar" data-val-scenarios></div>
+          <div class="val-svg-wrap">
+            <svg viewBox="0 0 980 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="四种KV生命周期数据流对比图">
+              <defs>
+                <marker id="kv-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+                </marker>
+                <marker id="kv-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+                </marker>
+                <marker id="kv-arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+                </marker>
+                <marker id="kv-arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+                </marker>
+              </defs>
+
+              <!-- GROUP A: Co-located -->
+              <g id="kv-grp-coloc">
+                <rect x="40" y="28" width="900" height="224" rx="14" fill="#f8fafc" stroke="#cbd5e1" />
+                <text x="64" y="54" font-size="12.5" font-weight="700" fill="#1e293b">单实例混部（Co-located）：Prefill 与 Decode 共享同一组 NPU 与同一块 HBM</text>
+
+                <g id="kv-c-req" class="val-svg-node">
+                  <rect x="70" y="88" width="160" height="74" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="150" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">Chunked Prefill</text>
+                  <text x="150" y="135" text-anchor="middle" font-size="10.5" fill="#1d4ed8">大矩阵吃满 Cube</text>
+                </g>
+
+                <g id="kv-c-hbm" class="val-svg-node">
+                  <rect x="360" y="76" width="260" height="100" rx="12" fill="#ecfdf5" stroke="#047857" stroke-width="2" />
+                  <text x="490" y="106" text-anchor="middle" font-size="13.5" font-weight="700" fill="#065f46">本地 NPU HBM KV Cache</text>
+                  <text x="490" y="128" text-anchor="middle" font-size="11" fill="#047857">零网络搬运 · 直接就地读写</text>
+                  <text x="490" y="150" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#be123c">风险：长 Prefill 抖动拉高 Decode TPOT</text>
+                </g>
+
+                <g id="kv-c-dec" class="val-svg-node">
+                  <rect x="748" y="88" width="160" height="74" rx="10" fill="#fff1f2" stroke="#be123c" stroke-width="1.6" />
+                  <text x="828" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#9f1239">同卡 Decode</text>
+                  <text x="828" y="135" text-anchor="middle" font-size="10.5" fill="#be123c">每步等 Prefill 分块结束</text>
+                </g>
+
+                <path id="kv-c-e1" class="val-svg-edge" d="M 230 125 L 358 125" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-end="url(#kv-arr-blue)" />
+                <text x="294" y="115" text-anchor="middle" font-size="10.5" fill="#1d4ed8">写入 K/V</text>
+                <path id="kv-c-e2" class="val-svg-edge" d="M 620 125 L 746 125" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#kv-arr-emerald)" />
+                <text x="683" y="115" text-anchor="middle" font-size="10.5" fill="#047857">原地读取 K/V</text>
+              </g>
+
+              <!-- GROUP B: Mooncake PD -->
+              <g id="kv-grp-pd" style="display:none;">
+                <rect x="30" y="24" width="330" height="232" rx="14" fill="#eff6ff" stroke="#93c5fd" />
+                <text x="52" y="48" font-size="12.5" font-weight="700" fill="#1e3a8a">Prefill 节点集群（大算力配比）</text>
+                <g id="kv-p-node" class="val-svg-node">
+                  <rect x="54" y="68" width="282" height="72" rx="10" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="195" y="94" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">Prefill Forward (Layer 0..L-1)</text>
+                  <text x="195" y="116" text-anchor="middle" font-size="10.5" fill="#475569">算完一层即可边算边传 (Layerwise) 或整批 Pull</text>
+                </g>
+                <g id="kv-p-hbm" class="val-svg-node">
+                  <rect x="54" y="162" width="282" height="72" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.6" />
+                  <text x="195" y="188" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">P 侧临时 HBM KV 块</text>
+                  <text x="195" y="210" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#047857">交接完毕立刻释放，不占长期显存</text>
+                </g>
+
+                <rect x="620" y="24" width="330" height="232" rx="14" fill="#f5f3ff" stroke="#c4b5fd" />
+                <text x="642" y="48" font-size="12.5" font-weight="700" fill="#4c1d95">Decode 节点集群（大显存/高并发配比）</text>
+                <g id="kv-d-hbm" class="val-svg-node">
+                  <rect x="644" y="162" width="282" height="72" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.6" />
+                  <text x="785" y="188" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">D 侧常驻 HBM KV 块</text>
+                  <text x="785" y="210" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#047857">RDMA Write 直达目标 slot_mapping</text>
+                </g>
+                <g id="kv-d-node" class="val-svg-node">
+                  <rect x="644" y="68" width="282" height="72" rx="10" fill="#ffffff" stroke="#6d28d9" stroke-width="1.6" />
+                  <text x="785" y="94" text-anchor="middle" font-size="13" font-weight="700" fill="#4c1d95">纯净 Decode 步进（稳态低 TPOT）</text>
+                  <text x="785" y="116" text-anchor="middle" font-size="10.5" fill="#6d28d9">完全不受新进长 Prompt 算力抢占</text>
+                </g>
+
+                <g id="kv-pd-bus" class="val-svg-node">
+                  <rect x="394" y="106" width="192" height="82" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                  <text x="490" y="131" text-anchor="middle" font-size="12.5" font-weight="700" fill="#92400e">Mooncake Connector</text>
+                  <text x="490" y="151" text-anchor="middle" font-size="10.5" fill="#b45309">RoCE / UB / HCCS 单边搬运</text>
+                  <text x="490" y="170" text-anchor="middle" font-size="10" font-family="monospace" fill="#92400e">Pull · Push · Layerwise</text>
+                </g>
+
+                <path id="kv-pd-e1" class="val-svg-edge" d="M 195 140 L 195 160" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#kv-arr-blue)" />
+                <path id="kv-pd-e2" class="val-svg-edge" d="M 336 196 L 392 158" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#kv-arr-amber)" />
+                <path id="kv-pd-e3" class="val-svg-edge" d="M 586 158 L 642 196" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#kv-arr-amber)" />
+                <path id="kv-pd-e4" class="val-svg-edge" d="M 785 160 L 785 142" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#kv-arr-emerald)" />
+              </g>
+
+              <!-- GROUP C: KV Pool (AscendStore + MemCache) -->
+              <g id="kv-grp-pool" style="display:none;">
+                <g id="kv-pl-n1" class="val-svg-node">
+                  <rect x="36" y="34" width="264" height="84" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="168" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">Node A · HBM 热层</text>
+                  <text x="168" y="81" text-anchor="middle" font-size="10.5" fill="#1d4ed8">新算前缀块按 Block Hash 异步 Put</text>
+                  <text x="168" y="100" text-anchor="middle" font-size="10" font-family="monospace" fill="#475569">AscendStoreConnector</text>
+                </g>
+
+                <g id="kv-pl-n2" class="val-svg-node">
+                  <rect x="680" y="34" width="264" height="84" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="812" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">Node B · HBM 跨机命中</text>
+                  <text x="812" y="81" text-anchor="middle" font-size="10.5" fill="#047857">多轮对话直接 Get 历史 KV 跳过重算</text>
+                  <text x="812" y="100" text-anchor="middle" font-size="10" font-family="monospace" fill="#475569">Layerwise / Async Fetch</text>
+                </g>
+
+                <g id="kv-pl-store" class="val-svg-node">
+                  <rect x="190" y="164" width="600" height="86" rx="14" fill="#ecfdf5" stroke="#047857" stroke-width="2" />
+                  <text x="490" y="191" text-anchor="middle" font-size="13.5" font-weight="700" fill="#065f46">分布式二级 KV 池（DRAM / 远端内存池）</text>
+                  <text x="490" y="213" text-anchor="middle" font-size="11" fill="#047857">后端可插拔：MemCacheBackend · MooncakeBackend · YuanRongBackend</text>
+                  <text x="490" y="233" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#065f46">Key = Prefix Block Hash · TB 级前缀复用 · 显著降低长文本重复 TTFT</text>
+                </g>
+
+                <path id="kv-pl-e1" class="val-svg-edge" d="M 168 118 L 168 196 L 188 196" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#kv-arr-amber)" />
+                <text x="115" y="162" text-anchor="middle" font-size="10.5" font-weight="650" fill="#b45309">异步 Put 淘汰/落池</text>
+                <path id="kv-pl-e2" class="val-svg-edge" d="M 790 196 L 812 196 L 812 120" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#kv-arr-emerald)" />
+                <text x="875" y="162" text-anchor="middle" font-size="10.5" font-weight="650" fill="#047857">命中直接 Get 拉回</text>
+              </g>
+
+              <!-- GROUP D: Sparse Offload / HiSparse -->
+              <g id="kv-grp-sparse" style="display:none;">
+                <g id="kv-sp-host" class="val-svg-node">
+                  <rect x="34" y="42" width="236" height="196" rx="12" fill="#f1f5f9" stroke="#475569" stroke-width="1.8" />
+                  <text x="152" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Host DRAM 全量冷 KV</text>
+                  <text x="152" y="90" text-anchor="middle" font-size="10.5" fill="#475569">承载 128K~262K 完整历史页</text>
+                  <rect x="54" y="110" width="196" height="24" rx="5" fill="#e2e8f0" stroke="#94a3b8" />
+                  <text x="152" y="126" text-anchor="middle" font-size="10" font-family="monospace" fill="#334155">Page 0..N (16-row 子页)</text>
+                  <rect x="54" y="142" width="196" height="24" rx="5" fill="#ede9fe" stroke="#7c3aed" />
+                  <text x="152" y="158" text-anchor="middle" font-size="10" font-family="monospace" fill="#5b21b6">★ Top-K 缺失页异步搬入</text>
+                  <rect x="54" y="174" width="196" height="24" rx="5" fill="#e2e8f0" stroke="#94a3b8" />
+                  <text x="152" y="190" text-anchor="middle" font-size="10" font-family="monospace" fill="#334155">未选中冷页原地不动</text>
+                </g>
+
+                <g id="kv-sp-idx" class="val-svg-node">
+                  <rect x="346" y="42" width="246" height="82" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="469" y="67" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4c1d95">Lightning Indexer (常驻 HBM)</text>
+                  <text x="469" y="88" text-anchor="middle" font-size="10.5" fill="#6d28d9">轻量低维打分 → 筛出 Top-K 关键页</text>
+                  <text x="469" y="108" text-anchor="middle" font-size="10" font-family="monospace" fill="#4c1d95">hisparse_resolve_residency</text>
+                </g>
+
+                <g id="kv-sp-hbm" class="val-svg-node">
+                  <rect x="346" y="154" width="246" height="84" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
+                  <text x="469" y="179" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">NPU HBM 热缓存 + Staging</text>
+                  <text x="469" y="200" text-anchor="middle" font-size="10.5" fill="#047857">只保近期热页 + 本步异步预取页</text>
+                  <text x="469" y="220" text-anchor="middle" font-size="10" font-family="monospace" fill="#065f46">HBM 占用直降，长上下文高并发</text>
+                </g>
+
+                <g id="kv-sp-sfa" class="val-svg-node">
+                  <rect x="668" y="88" width="276" height="104" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+                  <text x="806" y="116" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">Sparse Flash MLA (SFA)</text>
+                  <text x="806" y="138" text-anchor="middle" font-size="10.5" fill="#1d4ed8">只对 Top-K 页做注意力计算</text>
+                  <text x="806" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1e3a8a">sfa_hisparse.py · Layer N+1 预取重叠</text>
+                </g>
+
+                <path id="kv-sp-e1" class="val-svg-edge" d="M 346 84 L 272 154" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#kv-arr-violet)" />
+                <text x="294" y="102" text-anchor="middle" font-size="10" font-weight="650" fill="#6d28d9">下发缺页 ID</text>
+                <path id="kv-sp-e2" class="val-svg-edge" d="M 270 196 L 344 196" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#kv-arr-amber)" />
+                <text x="307" y="216" text-anchor="middle" font-size="10" font-weight="650" fill="#b45309">PCIe/UB 预取</text>
+                <path id="kv-sp-e3" class="val-svg-edge" d="M 592 196 L 666 154" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#kv-arr-emerald)" />
+                <path id="kv-sp-e4" class="val-svg-edge" d="M 592 84 L 666 126" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#kv-arr-blue)" />
+              </g>
+            </svg>
+          </div>
+          <div class="val-readout" data-val-readout></div>
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/distributed/kv_transfer/kv_p2p/</span> <span class="val-sym">mooncake_connector.py / mooncake_layerwise_connector.py / hisparse_pd.py</span> <span class="val-anchor-desc">Mooncake PD 分离（Pull/Push/Layerwise/SFA）点对点 KV 交接</span></li>
+            <li><span class="val-path">vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/</span> <span class="val-sym">ascend_store_connector.py / memcache_backend.py / yuanrong_backend.py</span> <span class="val-anchor-desc">跨实例共享二级 KV 池与多种后端适配器</span></li>
+            <li><span class="val-path">vllm_ascend/distributed/kv_transfer/kv_pool/kv_offload/</span> <span class="val-sym">offloading_connector.py / preempt_offload_connector.py</span> <span class="val-anchor-desc">原生 Host 卸载与抢占换出连接器</span></li>
+            <li><span class="val-path">vllm_ascend/attention/sfa_hisparse.py</span> <span class="val-sym">AscendHiSparseImpl / sfa_kv_offload.py</span> <span class="val-anchor-desc">稀疏注意力 Top-K 驻留解析与 Host→Staging 异步预取</span></li>
+          </ul>
+        </div>
+
+        <div class="val-links-bar">
+          <span class="val-links-label">延伸精读：</span>
+          <a class="val-link-pill wiki" href="../wiki/index.html">Wiki · 推理调度与执行</a>
+          <a class="val-link-pill wiki" href="../wiki/execution.html">Wiki · MRv2 调度到前向</a>
+          <a class="val-link-pill wiki" href="../wiki/pd-disaggregation.html">Wiki · PD 分离系统</a>
+          <a class="val-link-pill wiki" href="../wiki/kv-pooling.html">Wiki · KV 池化演练</a>
+          <a class="val-link-pill wiki" href="../wiki/sparse-offload.html">Wiki · 稀疏 KV 卸载</a>
+          <a class="val-link-pill pr" href="../prs/topics/hisparse.html">专题 · HiSparse 机制</a>
+          <a class="val-link-pill pr" href="../prs/pr-23855/index.html">PR #23855 · DSV4.1 HiSparse</a>
+          <a class="val-link-pill pr" href="../prs/pr-23346/index.html">PR #23346 · A5 多流门控</a>
+        </div>
+      </section>
+
+      <!-- Footer Navigation -->
+      <nav class="val-footer-nav" aria-label="模块切换">
+        <a href="../index.html">← 返回学习总门户</a>
+        <a href="features-graph-stream.html">下一模块：2A 图模式与多流重叠 →</a>
+      </nav>
+    </main>
+  </div>
+
+  <script src="../shared/player.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      if (!window.VAL) return;
+
+      function setText(svg, id, text) {
+        if (!svg) return;
+        var el = svg.getElementById ? svg.getElementById(id) : svg.querySelector("#" + id);
+        if (el) el.textContent = text;
+      }
+
+      /* ===== Interactive Stage 1: Request E2E Stepper ===== */
+      VAL.createStepper("#stage-e2e", {
+        defaultSpeedMs: 2000,
+        tensorLabel: "当前步张量 / 元数据 Shape",
+        scenarios: [
+          {
+            id: "mixed",
+            label: "场景 A · Chunked Prefill 混批（1 Prefill + 64 Decode）",
+            steps: [
+              {
+                badge: "Step 1/7 · 入队",
+                title: "HTTP Prompt 分词入队（Waiting / Running 分轨）",
+                caption: "新请求带 4096 Token 进入 Waiting 队列，同时 64 条老请求在 Running 队列等待生成下一个字。两类请求不再互相死等整批结束。",
+                tensor: ["waiting: req_new (S=4096)", "running: 64 reqs (each 1 token)"],
+                activeIds: ["e2e-n1"],
+                edgeIds: ["e2e-e1"],
+                metrics: [
+                  { label: "活跃请求", value: "65 reqs", tone: "blue" },
+                  { label: "Prefill 长度", value: "4096 tok", tone: "amber" }
+                ],
+                onEnter: function (svg) {
+                  setText(svg, "e2e-n1-sub", "Prompt=4096");
+                  setText(svg, "e2e-n2-sub", "Chunk=2048+64D");
+                  setText(svg, "e2e-n5-sub", "MoECommType=ALLGATHER");
+                  setText(svg, "e2e-n5-sub2", "cg_mode=NONE");
+                  setText(svg, "e2e-n6-sub", "X: [2112, 7168]");
+                }
+              },
+              {
+                badge: "Step 2/7 · 调度",
+                title: "V1 Scheduler 按 Token Budget 切块混排",
+                caption: "假设单步预算 max_num_batched_tokens=2112：先给 64 条 Decode 各配 1 个槽位，剩余 2048 预算切出新请求的第一个 Prefill Chunk，Prefix Cache 命中块直接跳过。",
+                tensor: ["num_scheduled_tokens = 2048 + 64 = 2112", "query_start_loc: [66] (int32)"],
+                highlightClass: "tone-amber",
+                activeIds: ["e2e-n2"],
+                edgeIds: ["e2e-e1", "e2e-e2"],
+                metrics: [
+                  { label: "本步总 Token", value: "2112", tone: "amber" },
+                  { label: "Prefill 分块", value: "2048 / 4096", tone: "blue" }
+                ]
+              },
+              {
+                badge: "Step 3/7 · 块表",
+                title: "BlockTable 分配物理显存槽位（slot_mapping）",
+                caption: "Paged KV 把连续逻辑位置打散映射到物理显存块（如 block_size=128），生成长度为 2112 的一维 slot_mapping，彻底消除预留显存碎片。",
+                tensor: ["block_table: [65, max_blocks]", "slot_mapping: [2112] (int64)"],
+                highlightClass: "tone-emerald",
+                activeIds: ["e2e-n3", "e2e-kv"],
+                edgeIds: ["e2e-e2", "e2e-e3"],
+                metrics: [
+                  { label: "块大小", value: "128 tok/blk", tone: "emerald" },
+                  { label: "显存碎片", value: "< 1 block", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 4/7 · MRv2",
+                title: "MRv2 NPUModelRunner 增量更新持久化输入缓冲",
+                caption: "不再每步重造大张量！只把新增/完成请求的增量 diff 拷进 AscendInputBuffers，并同步构造 Attention 所需的 seq_lens 与块索引元数据。",
+                tensor: ["input_ids: [2112]", "positions: [2112]", "seq_lens: [65]"],
+                activeIds: ["e2e-n4"],
+                edgeIds: ["e2e-e3", "e2e-e4"],
+                metrics: [
+                  { label: "Host 开销", value: "增量 Diff", tone: "blue" },
+                  { label: "H2D 拷贝", value: "Pinned Async", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 5/7 · 快递单",
+                title: "set_ascend_forward_context() 打包全局前向决策",
+                caption: "在模型第 0 层执行前一次性决策：本步 2112 tokens 含大 Prefill → 选 MoECommType.ALLGATHER、退出 Full Graph 走 Eager/Piecewise，打包成 Context 供全部 60+ 层读取。",
+                tensor: ["MoECommType = ALLGATHER (0)", "aclgraph_runtime_mode = NONE", "num_tokens_across_dp: [DP]"],
+                highlightClass: "tone-violet",
+                activeIds: ["e2e-n5"],
+                edgeIds: ["e2e-e4", "e2e-e5"],
+                metrics: [
+                  { label: "MoE 后端", value: "ALLGATHER", tone: "violet" },
+                  { label: "图模式", value: "Eager/Mixed", tone: "amber" }
+                ]
+              },
+              {
+                badge: "Step 6/7 · 前向计算",
+                title: "NPU 执行 60+ 层 Attention + FusedMoE 并落盘 KV",
+                caption: "输入拼接为无 Padding 扁平张量 [2112, 7168]；Attention 层按 slot_mapping 把新算出的 K/V 写入 HBM，MoE 层按 ForwardContext 选好的通信后端完成专家路由。",
+                tensor: ["hidden_states: [2112, 7168] (BF16)", "KV write: [2112, H_kv] → HBM"],
+                activeIds: ["e2e-n6", "e2e-kv"],
+                edgeIds: ["e2e-e5", "e2e-e6", "e2e-e7"],
+                metrics: [
+                  { label: "算力特征", value: "Compute Bound", tone: "blue" },
+                  { label: "Cube 利用率", value: "高（大矩阵）", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 7/7 · 采样回环",
+                title: "只取末尾 Token 算 Logits，采样后异步回馈调度器",
+                caption: "Prefill 分块未到结尾不采样，只提取 64 条 Decode 的最后一行 [64, H] 过 LMHead + Sampler 产出 64 个新 Token，同时 CPU 已准备下一轮剩余 2048 Prefill。",
+                tensor: ["logits: [64, Vocab]", "sampled_ids: [64] (int32)"],
+                highlightClass: "tone-violet",
+                activeIds: ["e2e-n7", "e2e-n2"],
+                edgeIds: ["e2e-e7", "e2e-e8"],
+                metrics: [
+                  { label: "本步输出", value: "64 tokens", tone: "violet" },
+                  { label: "步间同步", value: "异步隐藏", tone: "emerald" }
+                ]
+              }
+            ]
+          },
+          {
+            id: "decode",
+            label: "场景 B · 纯 Decode 异步调度 + Full ACLGraph（B=64）",
+            steps: [
+              {
+                badge: "Step 1/7 · 稳态队列",
+                title: "64 条请求全部处于 Decode 吐字态",
+                caption: "每条请求本轮只需要计算刚刚吐出的 1 个新 Token；无新 Prefill 抢占算力，进入低时延稳态。",
+                tensor: ["running: 64 reqs (each 1 token)", "total_actual_tokens = 64"],
+                activeIds: ["e2e-n1"],
+                edgeIds: ["e2e-e1"],
+                metrics: [
+                  { label: "Batch", value: "64 reqs", tone: "blue" },
+                  { label: "负载形态", value: "纯 Decode", tone: "emerald" }
+                ],
+                onEnter: function (svg) {
+                  setText(svg, "e2e-n1-sub", "64 Decode reqs");
+                  setText(svg, "e2e-n2-sub", "Async Step N+1");
+                  setText(svg, "e2e-n5-sub", "MoECommType=FUSED_MC2");
+                  setText(svg, "e2e-n5-sub2", "cg_mode=FULL(64)");
+                  setText(svg, "e2e-n6-sub", "X: [64, 7168]");
+                }
+              },
+              {
+                badge: "Step 2/7 · 异步超前调度",
+                title: "NPU 还在算第 N 步，CPU 已调度完第 N+1 步",
+                caption: "Async Scheduling 不等第 N 步采样结果回 CPU，直接用占位符提前排好第 N+1 步的块表与序列长度，把调度延迟彻底藏进 NPU 执行时间。",
+                tensor: ["num_scheduled_tokens = 64", "placeholder_token_ids: filled on NPU"],
+                highlightClass: "tone-amber",
+                activeIds: ["e2e-n2"],
+                edgeIds: ["e2e-e1", "e2e-e2"],
+                metrics: [
+                  { label: "CPU 等待", value: "≈ 0 ms", tone: "emerald" },
+                  { label: "调度模式", value: "Async +1 步", tone: "amber" }
+                ]
+              },
+              {
+                badge: "Step 3/7 · 追加 1 槽",
+                title: "每条请求在物理块尾追加 1 个新 KV 槽位",
+                caption: "仅当某条序列刚好填满 128-token 物理块时才分配 1 个新块，slot_mapping 只需写入 64 个整数索引。",
+                tensor: ["slot_mapping: [64] (int64)", "block_table: 仅末尾增量更新"],
+                highlightClass: "tone-emerald",
+                activeIds: ["e2e-n3", "e2e-kv"],
+                edgeIds: ["e2e-e2", "e2e-e3"],
+                metrics: [
+                  { label: "新增 KV 槽", value: "64 slots", tone: "emerald" },
+                  { label: "分配开销", value: "极低", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 4/7 · 静态槽就地刷新",
+                title: "MRv2 刷新预捕获静态地址，不重新分配显存",
+                caption: "借助 early_num_computed_tokens_copy() 与持久化 AscendInputBuffers，把变长 seq_lens 原地写入图回放绑定缓冲区，满足 Full ACLGraph 地址不变要求。",
+                tensor: ["input_ids: [64] (static addr)", "seq_lens: [64] (in-place update)"],
+                activeIds: ["e2e-n4"],
+                edgeIds: ["e2e-e3", "e2e-e4"],
+                metrics: [
+                  { label: "内存分配", value: "0 malloc", tone: "emerald" },
+                  { label: "Padding", value: "对齐 64 档位", tone: "blue" }
+                ]
+              },
+              {
+                badge: "Step 5/7 · 快递单切快车道",
+                title: "ForwardContext 选中 FUSED_MC2 + FULL ACLGraph",
+                caption: "64 tokens 远低于 MC2/MegaMoE 容量阈值且无 Prefill：自动切入 MoECommType.FUSED_MC2 与 CUDAGraphMode.FULL 整图回放。",
+                tensor: ["MoECommType = FUSED_MC2 (3)", "aclgraph_runtime_mode = FULL"],
+                highlightClass: "tone-violet",
+                activeIds: ["e2e-n5"],
+                edgeIds: ["e2e-e4", "e2e-e5"],
+                metrics: [
+                  { label: "MoE 后端", value: "FUSED_MC2", tone: "violet" },
+                  { label: "图模式", value: "FULL Replay", tone: "emerald" }
+                ]
+              },
+              {
+                badge: "Step 6/7 · 整图零气泡回放",
+                title: "CPU 1 次 Launch 回放整张 NPU 计算图",
+                caption: "消除百次算子发射气泡！输入 [64, 7168] 在全图内完成 MLA/FIA 读全量历史 KV + MegaMoE 通算融合，速度完全由 HBM 带宽决定。",
+                tensor: ["hidden_states: [64, 7168]", "Read KV: [64, S_hist, H_kv]"],
+                activeIds: ["e2e-n6", "e2e-kv"],
+                edgeIds: ["e2e-e5", "e2e-e6", "e2e-e7"],
+                metrics: [
+                  { label: "Host 下发", value: "1 次 Replay", tone: "emerald" },
+                  { label: "瓶颈", value: "HBM Bandwidth", tone: "amber" }
+                ]
+              },
+              {
+                badge: "Step 7/7 · 设备侧闭环",
+                title: "采样结果直接留在 NPU 供下一步读取，异步流式返回用户",
+                caption: "新采样的 64 个 Token ID 直接在设备侧填回第 N+1 步的 input_ids 槽位，同时异步拷贝给前端流式吐字，全程不阻塞流水线。",
+                tensor: ["sampled_ids: [64] → next input_ids", "TPOT 稳定在低时延区间"],
+                highlightClass: "tone-violet",
+                activeIds: ["e2e-n7", "e2e-n2"],
+                edgeIds: ["e2e-e7", "e2e-e8"],
+                metrics: [
+                  { label: "设备同步", value: "免 CPU 阻塞", tone: "emerald" },
+                  { label: "TPOT 抖动", value: "极低", tone: "emerald" }
+                ]
+              }
+            ]
+          }
+        ]
+      });
+
+      /* ===== Interactive Stage 2: 4 KV Architectures Switcher ===== */
+      VAL.createSwitcher("#stage-kv", {
+        allGroups: ["kv-grp-coloc", "kv-grp-pd", "kv-grp-pool", "kv-grp-sparse"],
+        tensorLabel: "KV 存放位置与传输特征",
+        scenarios: [
+          {
+            id: "coloc",
+            label: "1. 混部 (Co-located)",
+            badge: "Co-located",
+            tone: "blue",
+            headline: "单节点就地读写：部署最简单，但 Prefill 会打断 Decode TPOT",
+            insight: "Prefill 算完 KV 直接留在同机 HBM，零网络传输开销。缺点是一旦进来超长 Prompt，Chunked Prefill 仍会周期性抢占 Cube 算力，导致在线吐字延迟抖动。",
+            showGroups: ["kv-grp-coloc"],
+            activeIds: ["kv-c-req", "kv-c-hbm", "kv-c-dec"],
+            edgeIds: ["kv-c-e1", "kv-c-e2"],
+            tensor: ["存储：本地 HBM 唯一副本", "搬运：0 跨机网络流量"],
+            metrics: [
+              { label: "部署复杂度", value: "最低", tone: "emerald" },
+              { label: "TTFT/TPOT 隔离", value: "弱（互相干扰）", tone: "rose" },
+              { label: "适用场景", value: "中小流量/短输入", tone: "blue" }
+            ]
+          },
+          {
+            id: "pd",
+            label: "2. PD 分离 (Mooncake)",
+            badge: "PD Disagg",
+            tone: "amber",
+            headline: "P 算完即走、D 专注吐字：彻底隔离 TTFT 与 TPOT，配比各自最优",
+            insight: "Prefill 节点配高算力并行（如 PCP），算完 KV 通过 Mooncake Connector（支持 Pull / Push / Layerwise 边算边传）经 RoCE/UB/HCCS 单边写入 Decode 节点 HBM，P 侧立刻释放显存。",
+            showGroups: ["kv-grp-pd"],
+            activeIds: ["kv-p-node", "kv-p-hbm", "kv-pd-bus", "kv-d-hbm", "kv-d-node"],
+            edgeIds: ["kv-pd-e1", "kv-pd-e2", "kv-pd-e3", "kv-pd-e4"],
+            tensor: ["传输：P_HBM → RDMA/UB → D_HBM", "源码：mooncake_layerwise_connector.py"],
+            metrics: [
+              { label: "TPOT 稳定性", value: "极高（零抖动）", tone: "emerald" },
+              { label: "主要瓶颈", value: "跨机 RDMA 带宽", tone: "amber" },
+              { label: "P/D 配比", value: "独立弹性伸缩", tone: "blue" }
+            ]
+          },
+          {
+            id: "pool",
+            label: "3. KV Pool (AscendStore / MemCache)",
+            badge: "KV Pool",
+            tone: "emerald",
+            headline: "全集群共享 TB 级前缀缓存：多轮对话与系统提示词免重算",
+            insight: "HBM 装不下所有历史对话时，AscendStoreConnector 把前缀 KV 按块哈希异步下沉到 MemCache / Mooncake / YuanRong 二级内存池；任意节点命中前缀直接 Get 拉回，TTFT 大幅跳水。",
+            showGroups: ["kv-grp-pool"],
+            activeIds: ["kv-pl-n1", "kv-pl-store", "kv-pl-n2"],
+            edgeIds: ["kv-pl-e1", "kv-pl-e2"],
+            tensor: ["寻址：Prefix Block Hash → DRAM Pool", "源码：ascend_store_connector.py + memcache_backend.py"],
+            metrics: [
+              { label: "缓存容量", value: "TB 级（跨机共享）", tone: "emerald" },
+              { label: "核心收益", value: "多轮 TTFT 骤降", tone: "blue" },
+              { label: "适用场景", value: "Agent/多轮长前缀", tone: "violet" }
+            ]
+          },
+          {
+            id: "sparse",
+            label: "4. 稀疏卸载 (HiSparse)",
+            badge: "Sparse Offload",
+            tone: "violet",
+            headline: "全量 KV 放 Host DRAM，每步只靠 Indexer 异步预取 Top-K 热页",
+            insight: "针对 128K~262K 稀疏注意力（DSA/SFA）模型，每步 Decode 其实只读 Top-K 关键页。把完整冷历史卸载到便宜的 Host DRAM，HBM 只留热页 + Staging，边算第 L 层边预取第 L+1 层缺页。",
+            showGroups: ["kv-grp-sparse"],
+            activeIds: ["kv-sp-host", "kv-sp-idx", "kv-sp-hbm", "kv-sp-sfa"],
+            edgeIds: ["kv-sp-e1", "kv-sp-e2", "kv-sp-e3", "kv-sp-e4"],
+            tensor: ["HBM：Indexer + Hot/Staging (16-row 子页)", "Host：全量冷 KV · sfa_hisparse.py"],
+            metrics: [
+              { label: "HBM 节省", value: "突破长文并发上限", tone: "emerald" },
+              { label: "前提条件", value: "稀疏注意力模型", tone: "violet" },
+              { label: "隐藏方式", value: "层间异步预取", tone: "amber" }
+            ]
+          }
+        ]
+      });
+    })();
+  </script>
+</body>
+</html>

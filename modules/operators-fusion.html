@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>模块 3C：三层算子融合栈（Python/FX → Triton → Ascend C）· vLLM-Ascend 第一性原理手册</title>
+  <link rel="stylesheet" href="../shared/theme.css" />
+</head>
+<body>
+  <div class="val-progress-track"><div class="val-progress-bar"></div></div>
+
+  <!-- Global Topbar -->
+  <header class="val-topbar">
+    <div class="val-topbar-inner">
+      <div class="val-brand">
+        <a class="val-home-btn" href="../index.html">← 学习总门户</a>
+        <span class="val-mod-badge">模块 3C · 三层算子融合栈</span>
+      </div>
+      <nav class="val-nav-links" aria-label="全站导航">
+        <a href="scheduling.html">1 调度与执行</a>
+        <a href="features-graph-stream.html">2A 图与多流</a>
+        <a href="features-parallel-quant.html">2B 并行·投机·量化</a>
+        <a href="operators-attention.html">3A Attention</a>
+        <a href="operators-moe.html">3B FusedMoE</a>
+        <a class="active" href="operators-fusion.html">3C 融合算子栈</a>
+        <a class="nav-wiki" href="../wiki/index.html">Wiki 14章</a>
+        <a class="nav-pr" href="../prs/index.html">PR 实战馆</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="val-shell">
+    <!-- Left Sticky TOC -->
+    <aside class="val-toc" aria-label="本章目录">
+      <div class="val-toc-title">本模块导航</div>
+      <ul>
+        <li><a href="#sec-memory-wall">01 物理根因与片上存储层次</a></li>
+        <li><a href="#sec-three-layers">02 三层算子栈分工决策表</a></li>
+        <li><a href="#sec-five-kernels">03 五大高频融合算子解剖</a></li>
+        <li><a href="#sec-fusion-practice">04 源码锚点与实战延伸</a></li>
+      </ul>
+      <div class="val-toc-sep"></div>
+      <div class="val-toc-foot">
+        源码对齐 <code>origin/main</code> (<code>5f81808e1</code>)<br />
+        含 2 个可交互融合与流水动画
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <main class="val-main">
+      <!-- Hero -->
+      <section class="val-hero">
+        <span class="val-kicker">Module 3C · 3-Layer Operator Fusion Stack (Python/FX → Triton-Ascend → Ascend C/ACLNN)</span>
+        <h1>三层算子融合栈：把数据锁在片上，让 Cube 与 Vector 全速狂飙</h1>
+        <p class="val-hero-lead">
+          现代 AI 芯片算一次乘加便宜到几乎免费，真正昂贵的是在 HBM 与计算单元间来回搬运数据。
+          vLLM-Ascend 用「Python/FX 图自动融合 → Triton-Ascend 敏捷开发 → Ascend C/ACLNN 极限压榨」三层梯队，把每层 Transformer 的十几次 HBM 往返硬压缩成 1 趟片上流水。
+        </p>
+        <div class="val-stat-grid">
+          <div class="val-stat">
+            <div class="val-stat-val">202 .py + 10 Pass</div>
+            <div class="val-stat-lbl">Layer 1 · ops/ 编排与 FX 自动融合</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">143 .py (126 核)</div>
+            <div class="val-stat-lbl">Layer 2 · Triton-Ascend 16 个算子子域</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">1,558 文件</div>
+            <div class="val-stat-lbl">Layer 3 · csrc/ Ascend C / ACLNN 内核</div>
+          </div>
+          <div class="val-stat">
+            <div class="val-stat-val">1 趟 HBM 闭环</div>
+            <div class="val-stat-lbl">融合 + Tiling = 中间结果绝不出 UB</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 1: 物理根因 + 片上存储层次 + 交互动图 1
+           ================================================================ -->
+      <section class="val-section" id="sec-memory-wall">
+        <div class="val-sec-head">
+          <span class="val-sec-num">01</span>
+          <h2>物理根因：“算力越来越便宜，搬数据越来越贵”</h2>
+          <span class="val-sec-tag">带宽墙 · 片上层次 · 融合即 Tiling</span>
+        </div>
+
+        <div class="val-fp-banner tone-rose">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>算子融合（Fusion）和分块（Tiling）本质上是同一件事：数据好不容易从 HBM 搬到片上 SRAM，就必须一口气做完所有工序再写回去！</strong>
+            每拆出一个独立小算子，都要多付一次全张量 HBM 读写和一次 Host Kernel 启动开销；内存带宽打满时，算力再强也只能干瞪眼。
+          </div>
+        </div>
+
+        <div class="val-grid-3">
+          <div class="val-card accent-rose">
+            <h3><span class="val-chip rose">带宽墙</span> 搬一次数据 = 算上百次浮点</h3>
+            <p>
+              RMSNorm、RoPE、SwiGLU、Quant 这类逐元素/归约算子算术强度极低，95% 以上时间都在等 HBM 搬运。
+              把三个散算子拼成 1 个融合核，访存量直接腰斩三分之二，延迟立竿见影下降。
+            </p>
+          </div>
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">片上层次</span> HBM → L2 → L1/UB → 计算</h3>
+            <p>
+              昇腾 AI Core 把极高速但容量有限的 <code>L1</code>（喂 Cube 矩阵乘）与 <code>UB</code>（Unified Buffer，喂 Vector 向量算子）紧贴计算单元布置。
+              片上带宽远高于 HBM，但装不下整张大张量，因此必须按 UB 尺寸切块（Tiling）轮流进出。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3><span class="val-chip emerald">流水掩盖</span> MTE2 / 计算 / MTE3 三级并行</h3>
+            <p>
+              硬件搬运引擎 <code>MTE2</code> 往 UB 搬下一块（Pong）时，Cube/Vector 正在猛算当前块（Ping），<code>MTE3</code> 同步把上一块结果写回 HBM。
+              融合后把多道工序塞进同一 UB 块，既省访存，又让三段流水严丝合缝！
+            </p>
+          </div>
+        </div>
+
+        <!-- INTERACTIVE STAGE 1: Unfused vs Fused HBM Traffic Comparator -->
+        <div class="val-stage" id="stage-fusion-compare">
+          <div class="val-stage-head">
+            <div class="val-stage-title">
+              <span>交互动图 1 · Unfused 拆分 vs Fused 片上融合：显存搬运大对比</span>
+              <span class="val-stage-pill">3 大高频案例切换</span>
+            </div>
+            <div class="val-legend">
+              <span class="val-legend-item"><span class="val-dot rose"></span>Unfused 多趟往返 HBM</span>
+              <span class="val-legend-item"><span class="val-dot emerald"></span>Fused 片上 UB 流水直通</span>
+              <span class="val-legend-item"><span class="val-dot blue"></span>HBM 显存池</span>
+              <span class="val-legend-item"><span class="val-dot violet"></span>压缩/融合量化输出</span>
+            </div>
+          </div>
+          <div class="val-scenario-bar" data-val-scenarios></div>
+          <div class="val-svg-wrap">
+            <svg viewBox="0 0 980 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Unfused与Fused显存搬运对比图">
+              <defs>
+                <marker id="fus1-arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#be123c" />
+                </marker>
+                <marker id="fus1-arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+                </marker>
+                <marker id="fus1-arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+                </marker>
+              </defs>
+
+              <!-- ===== GROUP 1: AddRMSNorm + Dynamic Quant ===== -->
+              <g id="fus-grp-norm">
+                <!-- TOP: Unfused -->
+                <rect x="20" y="16" width="940" height="142" rx="12" fill="#fff1f2" stroke="#fecdd3" />
+                <text x="36" y="38" font-size="12" font-weight="800" fill="#9f1239">× 融合前（Unfused）：3 次独立 Kernel 启动 + 6 趟全量 HBM 读写（带宽彻底堵死）</text>
+
+                <g id="fn-u-hbm" class="val-svg-node">
+                  <rect x="36" y="54" width="120" height="86" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="96" y="84" text-anchor="middle" font-size="12" font-weight="750" fill="#1e3a8a">HBM 显存</text>
+                  <text x="96" y="104" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">x, residual</text>
+                  <text x="96" y="122" text-anchor="middle" font-size="9.5" fill="#64748b">中转落盘 2 次</text>
+                </g>
+
+                <g id="fn-u-k1" class="val-svg-node">
+                  <rect x="218" y="60" width="168" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="302" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 1: Residual Add</text>
+                  <text x="302" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">读 x,res → 写 tmp1</text>
+                  <text x="302" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">3 趟 HBM (2R+1W)</text>
+                </g>
+
+                <g id="fn-u-k2" class="val-svg-node">
+                  <rect x="450" y="60" width="168" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="534" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 2: RMSNorm</text>
+                  <text x="534" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">读 tmp1 → 写 tmp2</text>
+                  <text x="534" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM (1R+1W)</text>
+                </g>
+
+                <g id="fn-u-k3" class="val-svg-node">
+                  <rect x="682" y="60" width="186" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="775" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 3: Dynamic Quant</text>
+                  <text x="775" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">读 tmp2 → 写 q_out</text>
+                  <text x="775" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM (1R+1W)</text>
+                </g>
+
+                <path id="fn-ue1" class="val-svg-edge" d="M 156 97 L 216 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+                <path id="fn-ue2" class="val-svg-edge" d="M 386 97 L 448 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+                <text x="417" y="88" text-anchor="middle" font-size="9" font-weight="700" fill="#be123c">回 HBM</text>
+                <path id="fn-ue3" class="val-svg-edge" d="M 618 97 L 680 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+                <text x="649" y="88" text-anchor="middle" font-size="9" font-weight="700" fill="#be123c">回 HBM</text>
+
+                <!-- BOTTOM: Fused -->
+                <rect x="20" y="174" width="940" height="142" rx="12" fill="#ecfdf5" stroke="#a7f3d0" />
+                <text x="36" y="196" font-size="12" font-weight="800" fill="#065f46">✓ 融合后（AddRMSNormQuantFusionPass / Ascend C）：1 次启动 + UB 片上三连贯直通，省掉 60%+ 访存</text>
+
+                <g id="fn-f-in" class="val-svg-node">
+                  <rect x="36" y="212" width="136" height="86" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="104" y="240" text-anchor="middle" font-size="12" font-weight="750" fill="#1e3a8a">HBM 一次性读入</text>
+                  <text x="104" y="260" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">x, residual, γ</text>
+                  <text x="104" y="280" text-anchor="middle" font-size="9.5" fill="#047857">MTE2 按块搬入 UB</text>
+                </g>
+
+                <g id="fn-f-ub" class="val-svg-node">
+                  <rect x="228" y="210" width="496" height="90" rx="12" fill="#ffffff" stroke="#047857" stroke-width="2" />
+                  <text x="476" y="231" text-anchor="middle" font-size="11.5" font-weight="800" fill="#065f46">AI Core 片上 UB（中间结果全程驻留寄存器/SRAM，绝不落 HBM！）</text>
+                  <rect x="244" y="242" width="134" height="44" rx="7" fill="#d1fae5" stroke="#047857" />
+                  <text x="311" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#064e3b">① Residual Add</text>
+                  <rect x="408" y="242" width="134" height="44" rx="7" fill="#d1fae5" stroke="#047857" />
+                  <text x="475" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#064e3b">② RMSNorm</text>
+                  <rect x="572" y="242" width="136" height="44" rx="7" fill="#ede9fe" stroke="#6d28d9" />
+                  <text x="640" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#4c1d95">③ Dynamic/MX Quant</text>
+                </g>
+
+                <g id="fn-f-out" class="val-svg-node">
+                  <rect x="780" y="212" width="162" height="86" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="861" y="240" text-anchor="middle" font-size="12" font-weight="750" fill="#4c1d95">HBM 压缩写回</text>
+                  <text x="861" y="260" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">q_out (INT8/MXFP)</text>
+                  <text x="861" y="280" text-anchor="middle" font-size="9.5" fill="#047857">+ 新 residual + scale</text>
+                </g>
+
+                <path id="fn-fe1" class="val-svg-edge" d="M 172 255 L 226 255" fill="none" stroke="#047857" stroke-width="2.5" marker-end="url(#fus1-arr-emerald)" />
+                <path id="fn-fe2" class="val-svg-edge" d="M 378 264 L 406 264" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#fus1-arr-emerald)" />
+                <path id="fn-fe3" class="val-svg-edge" d="M 542 264 L 570 264" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#fus1-arr-violet)" />
+                <path id="fn-fe4" class="val-svg-edge" d="M 724 255 L 778 255" fill="none" stroke="#6d28d9" stroke-width="2.5" marker-end="url(#fus1-arr-violet)" />
+              </g>
+
+              <!-- ===== GROUP 2: SwiGLU + MXFP Quant ===== -->
+              <g id="fus-grp-swiglu" style="display:none">
+                <rect x="20" y="16" width="940" height="142" rx="12" fill="#fff1f2" stroke="#fecdd3" />
+                <text x="36" y="38" font-size="12" font-weight="800" fill="#9f1239">× 融合前（Unfused）：Dequant → SiLU*Up → Group/MXFP Quant 拆成 3 个核，大中间激活反复刷写 HBM</text>
+
+                <g id="fs-u-hbm" class="val-svg-node">
+                  <rect x="36" y="54" width="128" height="86" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="100" y="84" text-anchor="middle" font-size="12" font-weight="750" fill="#1e3a8a">Gate/Up 输出</text>
+                  <text x="100" y="104" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">[T, 2·I] INT32/BF16</text>
+                  <text x="100" y="122" text-anchor="middle" font-size="9.5" fill="#be123c">维度极宽，搬运极贵</text>
+                </g>
+
+                <g id="fs-u-k1" class="val-svg-node">
+                  <rect x="220" y="60" width="166" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="303" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 1: Dequant</text>
+                  <text x="303" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">写出全量 BF16 [T,2I]</text>
+                  <text x="303" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM</text>
+                </g>
+
+                <g id="fs-u-k2" class="val-svg-node">
+                  <rect x="448" y="60" width="166" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="531" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 2: SiLU * Up</text>
+                  <text x="531" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">读 [T,2I] → 写 [T,I]</text>
+                  <text x="531" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM</text>
+                </g>
+
+                <g id="fs-u-k3" class="val-svg-node">
+                  <rect x="676" y="60" width="204" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="778" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 3: MXFP/Group Quant</text>
+                  <text x="778" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">再读 [T,I] → 写 FP4/8</text>
+                  <text x="778" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM（共 6 趟）</text>
+                </g>
+
+                <path id="fs-ue1" class="val-svg-edge" d="M 164 97 L 218 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+                <path id="fs-ue2" class="val-svg-edge" d="M 386 97 L 446 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+                <path id="fs-ue3" class="val-svg-edge" d="M 614 97 L 674 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+
+                <rect x="20" y="174" width="940" height="142" rx="12" fill="#ecfdf5" stroke="#a7f3d0" />
+                <text x="36" y="196" font-size="12" font-weight="800" fill="#065f46">✓ 融合后（dequant_swiglu_quant / situ_mx_quant / swiglu_quant.py）：激活值不出 UB 直接压成低比特写回！</text>
+
+                <g id="fs-f-in" class="val-svg-node">
+                  <rect x="36" y="212" width="140" height="86" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="106" y="240" text-anchor="middle" font-size="12" font-weight="750" fill="#1e3a8a">单次读入 Gate/Up</text>
+                  <text x="106" y="260" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">[T, 2·I] 分块读</text>
+                  <text x="106" y="280" text-anchor="middle" font-size="9.5" fill="#047857">甚至并入 GMM V2</text>
+                </g>
+
+                <g id="fs-f-ub" class="val-svg-node">
+                  <rect x="230" y="210" width="492" height="90" rx="12" fill="#ffffff" stroke="#047857" stroke-width="2" />
+                  <text x="476" y="231" text-anchor="middle" font-size="11.5" font-weight="800" fill="#065f46">AI Core 片上 UB 原地融合（零 BF16 中间大激活落盘！）</text>
+                  <rect x="246" y="242" width="132" height="44" rx="7" fill="#d1fae5" stroke="#047857" />
+                  <text x="312" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#064e3b">① Dequant 反量化</text>
+                  <rect x="408" y="242" width="132" height="44" rx="7" fill="#d1fae5" stroke="#047857" />
+                  <text x="474" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#064e3b">② SiLU(g) * up</text>
+                  <rect x="570" y="242" width="136" height="44" rx="7" fill="#ede9fe" stroke="#6d28d9" />
+                  <text x="638" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#4c1d95">③ MXFP 原地量化</text>
+                </g>
+
+                <g id="fs-f-out" class="val-svg-node">
+                  <rect x="778" y="212" width="164" height="86" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="860" y="240" text-anchor="middle" font-size="12" font-weight="750" fill="#4c1d95">低比特写回 HBM</text>
+                  <text x="860" y="260" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">FP4/FP8 + E8M0 scale</text>
+                  <text x="860" y="280" text-anchor="middle" font-size="9.5" fill="#047857">写带宽再狂降 50%~75%</text>
+                </g>
+
+                <path id="fs-fe1" class="val-svg-edge" d="M 176 255 L 228 255" fill="none" stroke="#047857" stroke-width="2.5" marker-end="url(#fus1-arr-emerald)" />
+                <path id="fs-fe2" class="val-svg-edge" d="M 378 264 L 406 264" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#fus1-arr-emerald)" />
+                <path id="fs-fe3" class="val-svg-edge" d="M 540 264 L 568 264" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#fus1-arr-violet)" />
+                <path id="fs-fe4" class="val-svg-edge" d="M 722 255 L 776 255" fill="none" stroke="#6d28d9" stroke-width="2.5" marker-end="url(#fus1-arr-violet)" />
+              </g>
+
+              <!-- ===== GROUP 3: QKNorm + RoPE ===== -->
+              <g id="fus-grp-qknorm" style="display:none">
+                <rect x="20" y="16" width="940" height="142" rx="12" fill="#fff1f2" stroke="#fecdd3" />
+                <text x="36" y="38" font-size="12" font-weight="800" fill="#9f1239">× 融合前（Unfused）：Q_Norm、K_Norm、Q/K RoPE 逐个发射，每头反复进出 HBM 达 6 趟</text>
+
+                <g id="fq-u-hbm" class="val-svg-node">
+                  <rect x="36" y="54" width="126" height="86" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="99" y="84" text-anchor="middle" font-size="12" font-weight="750" fill="#1e3a8a">QKV 投影输出</text>
+                  <text x="99" y="104" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">Q, K, V [T, H]</text>
+                  <text x="99" y="122" text-anchor="middle" font-size="9.5" fill="#64748b">+ cos/sin 位置表</text>
+                </g>
+
+                <g id="fq-u-k1" class="val-svg-node">
+                  <rect x="220" y="60" width="166" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="303" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 1: Q RMSNorm</text>
+                  <text x="303" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">读 Q → 写 Q_norm</text>
+                  <text x="303" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM</text>
+                </g>
+
+                <g id="fq-u-k2" class="val-svg-node">
+                  <rect x="448" y="60" width="166" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="531" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 2: K RMSNorm</text>
+                  <text x="531" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">读 K → 写 K_norm</text>
+                  <text x="531" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM</text>
+                </g>
+
+                <g id="fq-u-k3" class="val-svg-node">
+                  <rect x="676" y="60" width="204" height="74" rx="10" fill="#ffffff" stroke="#be123c" stroke-width="1.6" />
+                  <text x="778" y="84" text-anchor="middle" font-size="11.5" font-weight="750" fill="#9f1239">Kernel 3: Rotary Emb</text>
+                  <text x="778" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#be123c">再读 Q/K → 写旋转后</text>
+                  <text x="778" y="121" text-anchor="middle" font-size="9.5" fill="#64748b">2 趟 HBM（共 6 趟）</text>
+                </g>
+
+                <path id="fq-ue1" class="val-svg-edge" d="M 162 97 L 218 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+                <path id="fq-ue2" class="val-svg-edge" d="M 386 97 L 446 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+                <path id="fq-ue3" class="val-svg-edge" d="M 614 97 L 674 97" fill="none" stroke="#be123c" stroke-width="2.2" marker-end="url(#fus1-arr-rose)" />
+
+                <rect x="20" y="174" width="940" height="142" rx="12" fill="#ecfdf5" stroke="#a7f3d0" />
+                <text x="36" y="196" font-size="12" font-weight="800" fill="#065f46">✓ 融合后（QKNormRopeFusionPass / fused_qknorm_rope.py）：FX 自动捕获替换，1 趟完成 Q/K 归一化 + 旋转！</text>
+
+                <g id="fq-f-in" class="val-svg-node">
+                  <rect x="36" y="212" width="140" height="86" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                  <text x="106" y="240" text-anchor="middle" font-size="12" font-weight="750" fill="#1e3a8a">单次读入 QKV</text>
+                  <text x="106" y="260" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">QKV + cos/sin</text>
+                  <text x="106" y="280" text-anchor="middle" font-size="9.5" fill="#047857">QKVNormRopePattern</text>
+                </g>
+
+                <g id="fq-f-ub" class="val-svg-node">
+                  <rect x="230" y="210" width="492" height="90" rx="12" fill="#ffffff" stroke="#047857" stroke-width="2" />
+                  <text x="476" y="231" text-anchor="middle" font-size="11.5" font-weight="800" fill="#065f46">AI Core 片上 UB 单核合并（支持全旋转与 Partial RoPE 原地算）</text>
+                  <rect x="248" y="242" width="206" height="44" rx="7" fill="#d1fae5" stroke="#047857" />
+                  <text x="351" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#064e3b">① Q &amp; K 同步头级 RMSNorm</text>
+                  <rect x="492" y="242" width="212" height="44" rx="7" fill="#ede9fe" stroke="#6d28d9" />
+                  <text x="598" y="268" text-anchor="middle" font-size="11" font-weight="750" fill="#4c1d95">② 片上 cos/sin 旋转编码</text>
+                </g>
+
+                <g id="fq-f-out" class="val-svg-node">
+                  <rect x="778" y="212" width="164" height="86" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="860" y="240" text-anchor="middle" font-size="12" font-weight="750" fill="#4c1d95">直喂 Attention</text>
+                  <text x="860" y="260" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">Q_rope, K_rope</text>
+                  <text x="860" y="280" text-anchor="middle" font-size="9.5" fill="#047857">Kernel 启动 3 → 1</text>
+                </g>
+
+                <path id="fq-fe1" class="val-svg-edge" d="M 176 255 L 228 255" fill="none" stroke="#047857" stroke-width="2.5" marker-end="url(#fus1-arr-emerald)" />
+                <path id="fq-fe2" class="val-svg-edge" d="M 454 264 L 490 264" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#fus1-arr-violet)" />
+                <path id="fq-fe3" class="val-svg-edge" d="M 722 255 L 776 255" fill="none" stroke="#6d28d9" stroke-width="2.5" marker-end="url(#fus1-arr-violet)" />
+              </g>
+            </svg>
+          </div>
+          <div class="val-readout" data-val-readout></div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 2: 三层算子栈分工决策表
+           ================================================================ -->
+      <section class="val-section" id="sec-three-layers">
+        <div class="val-sec-head">
+          <span class="val-sec-num">02</span>
+          <h2>三层算子栈分工决策表：Python/FX → Triton → Ascend C</h2>
+          <span class="val-sec-tag">效率与极限的黄金分层</span>
+        </div>
+
+        <div class="val-fp-banner">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>不是每个算子都要手写底层 C++！</strong>
+            vLLM-Ascend 按「能图融合先自动拼（L1）→ 新架构与向量核用 Python 快速写（L2）→ 极致瓶颈与通算合一上 Ascend C（L3）」三层梯队分工，兼顾 0-Day 上线速度与芯片峰值吞吐。
+          </div>
+        </div>
+
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>算子层级</th>
+                <th>源码规模与位置</th>
+                <th>核心职责与适用边界</th>
+                <th>开发成本 vs 性能天花板</th>
+                <th>典型代表</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="val-chip blue">Layer 1</span><br />Python / <code>torch_npu</code> + FX Pass</td>
+                <td><code>ops/</code> (299 文件 / 202 <code>.py</code>)<br /><code>compilation/passes/</code> (10 <code>.py</code>)</td>
+                <td>封装 CANN 标准算子，用 FX 图模式自动识别子图并无侵入替换融合核、清理冗余 NoOp</td>
+                <td>研发成本最低<br />上限取决于底层融合核</td>
+                <td><code>AddRMSNormQuantFusionPass</code>、<code>QKNormRopeFusionPass</code>、<code>MatmulReduceScatterFusionPass</code>、<code>MulsAddFusionPass</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip violet">Layer 2</span><br />Triton-Ascend</td>
+                <td><code>ops/triton/</code> (143 <code>.py</code> / 126 非 <code>__init__</code> 核；根层 44 + 16 子域)</td>
+                <td>0-Day 适配新模型（GDN/FLA/Mamba/KDA）、向量密集融合、块表映射、批不变性与投机辅助核</td>
+                <td>中等（纯 Python 块编程）<br />逼近 Vector 带宽上限</td>
+                <td><code>hisparse.py</code>、<code>fused_gdn_gating.py</code>、<code>eplb.py</code>、<code>swiglu_quant.py</code>、<code>batch_invariant/*</code>、<code>dcp/*</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip emerald">Layer 3</span><br />Ascend C / ACLNN</td>
+                <td><code>csrc/</code> (1,558 文件)<br />桥接 <code>aclnn_torch_adapter/</code></td>
+                <td>Cube+Vector 深度协同、自定义排布（NZ/MXFP/16-row PA_BSND）、MC2 通算合一核心</td>
+                <td>工程投入最高<br />100% 压榨达芬奇硬件流水</td>
+                <td><code>csrc/mla_preprocess/</code>、<code>csrc/gmm/</code>、<code>csrc/mc2/</code>、<code>csrc/moe/situ_mx_quant</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="val-grid-3">
+          <div class="val-card accent-blue">
+            <h3><span class="val-chip blue">Layer 1</span> FX 图模式无感自动融合</h3>
+            <p>
+              <code>graph_fusion_pass_manager.py</code> 在 ACLGraph 编译前自动扫描计算图，静默把零散算子替换成融合核。
+              既包含 <code>AddRMSNormDynamicMXQuantPattern</code> 等算子融合，也包含 <code>AllGatherChunkNoOpCleanupPass</code> 与 <code>NoOpEliminationPass</code> 冗余消除。
+            </p>
+          </div>
+          <div class="val-card accent-violet">
+            <h3><span class="val-chip violet">Layer 2</span> Triton 16 子域敏捷攻坚</h3>
+            <p>
+              <code>ops/triton/</code> 覆盖 <code>activation/</code>、<code>batch_invariant/</code>、<code>block_table/</code>、<code>dcp/</code>、<code>step5/</code>、<code>gdn/</code>、<code>fla/</code>、<code>kda/</code>、<code>mamba/</code>、<code>linearnorm/</code>、<code>sample/</code>、<code>spec_decode/</code> 等 16 个垂直子域。
+              并配有 <code>ascend_jit_warmup.py</code> 预热编译缓存，消除线上首请求抖动。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3><span class="val-chip emerald">Layer 3</span> NPUBridge 零开销直通</h3>
+            <p>
+              <code>csrc/aclnn_torch_adapter/NPUBridge.cpp</code>（配合 <code>NPUStorageImpl.cpp</code> 与 <code>op_api_common.h</code>）把 PyTorch Tensor 直接映射给底层 ACLNN 与 Ascend C 内核。
+              既通过 <code>torch.ops._C_ascend</code> 暴露给 Python，又完整兼容静态图捕获。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 3: 五大高频融合算子解剖 + 交互动图 2 (AI Core 三级流水)
+           ================================================================ -->
+      <section class="val-section" id="sec-five-kernels">
+        <div class="val-sec-head">
+          <span class="val-sec-num">03</span>
+          <h2>五大高频融合算子解剖与 AI Core 片上三级流水</h2>
+          <span class="val-sec-tag">5 大粘合剂 · Ping-Pong 双缓冲</span>
+        </div>
+
+        <div class="val-fp-banner tone-emerald">
+          <span class="val-fp-label">一句话说人话</span>
+          <div>
+            <strong>Transformer 每层除了 Attention 和 GEMM，剩下的耗时 90% 挤在 5 个「粘合剂」位置。</strong>
+            把这 5 处全部融进 UB 片上流水，就能砍掉整层十几次 HBM 往返，把瓶颈重新推回真正的算力核心！
+          </div>
+        </div>
+
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>高频融合算子</th>
+                <th>合并的原始步骤</th>
+                <th>HBM 往返对比</th>
+                <th>落位与精确源码锚点</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="val-chip blue">① AddRMSNorm</span></td>
+                <td>Residual Add + RMSNorm + Cast / Dynamic(MX) Quant</td>
+                <td><code>6~7 趟 → 2 趟</code><br />(省 60%+ 访存)</td>
+                <td>L1: <code>layernorm.py</code> + <code>norm_quant_fusion_pass.py</code><br />L3: <code>csrc/moe/add_rms_norm_bias</code>, <code>rms_norm_cast</code>, <code>csrc/attention/rms_norm_dynamic_quant</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip violet">② QKNorm+RoPE</span></td>
+                <td>Q_RMSNorm + K_RMSNorm + Rotary / Partial RoPE</td>
+                <td><code>6 趟 → 2 趟</code><br />(Kernel 3 → 1)</td>
+                <td>L1: <code>rotary_embedding.py</code> + <code>qknorm_rope_fusion_pass.py</code><br />L2: <code>triton/step5/fused_qknorm_rope.py</code> · L3: <code>csrc/attention/inplace_partial_rotary_mul</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip emerald">③ SwiGLU+Quant</span></td>
+                <td>Dequant + SiLU(Gate)*Up + Group / MXFP 原地量化</td>
+                <td><code>6 趟 → 2 趟</code><br />(写带宽再降半)</td>
+                <td>L1: <code>activation.py</code> (<code>AscendSiluAndMul</code>) · L2: <code>triton/activation/swiglu_quant.py</code><br />L3: <code>csrc/moe/dequant_swiglu_quant</code>, <code>swiglu_group_quant</code>, <code>situ_mx_quant</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip amber">④ GroupedMatmul</span></td>
+                <td>多专家 Gate/Up GMM + SwiGLU + Quant (NZ 权重列表)</td>
+                <td><code>E 次散核 → 1 核</code><br />(消灭碎片发射)</td>
+                <td>L3: <code>csrc/gmm/grouped_matmul_swiglu_quant_v2</code>, <code>_weight_nz_tensor_list</code>, <code>csrc/moe/grouped_matmul_situ_quant</code></td>
+              </tr>
+              <tr>
+                <td><span class="val-chip rose">⑤ MLA Preprocess</span></td>
+                <td>RMSNorm + Q/KV 低秩投影 + RoPE + KV Cache 写入量化</td>
+                <td><code>8+ 趟 → 1 超级核</code><br />(直喂 MLA/SFA)</td>
+                <td>L3: <code>csrc/mla_preprocess/</code> (<code>mla_preprocess_torch_adpt.h</code>, <code>op_host/</code>, <code>op_kernel/</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- INTERACTIVE STAGE 2: 5-Step Ascend AI Core On-Chip 3-Stage Pipeline -->
+        <div class="val-stage" id="stage-aicore-pipe">
+          <div class="val-stage-head">
+            <div class="val-stage-title">
+              <span>交互动图 2 · 1 块数据穿越昇腾 AI Core 片上三级流水（5 步透视播放器）</span>
+              <span class="val-stage-pill">5 步分步播 · Ping-Pong 双缓冲</span>
+            </div>
+            <div class="val-legend">
+              <span class="val-legend-item"><span class="val-dot blue"></span>HBM / MTE 搬运引擎</span>
+              <span class="val-legend-item"><span class="val-dot amber"></span>L1 / UB Ping-Pong 双缓冲</span>
+              <span class="val-legend-item"><span class="val-dot emerald"></span>Cube / Vector 核心算力</span>
+              <span class="val-legend-item"><span class="val-dot violet"></span>UB 片上融合后处理</span>
+            </div>
+          </div>
+          <div class="val-svg-wrap">
+            <svg viewBox="0 0 980 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="昇腾AI Core片上三级流水5步数据流">
+              <defs>
+                <marker id="fus2-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+                </marker>
+                <marker id="fus2-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+                </marker>
+                <marker id="fus2-arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+                </marker>
+                <marker id="fus2-arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+                </marker>
+              </defs>
+
+              <!-- AI Core Outer Boundary -->
+              <rect x="172" y="18" width="636" height="284" rx="16" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="6 4" stroke-width="1.6" />
+              <text x="490" y="38" text-anchor="middle" font-size="11.5" font-weight="800" fill="#475569">昇腾 AI Core 片上领地（极高带宽 · 零 HBM 中间落盘 · MTE2 / Compute / MTE3 三级流水并行）</text>
+
+              <!-- Left: HBM In -->
+              <g id="ac-hbm-in" class="val-svg-node">
+                <rect x="20" y="84" width="126" height="148" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+                <text x="83" y="114" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">HBM 输入池</text>
+                <text x="83" y="136" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">Tensor [T, H]</text>
+                <rect x="34" y="150" width="98" height="24" rx="5" fill="#dbeafe" stroke="#93c5fd" />
+                <text x="83" y="166" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e40af">Tile[k] · Tile[k+1]</text>
+                <text x="83" y="198" text-anchor="middle" font-size="9.5" fill="#64748b">容量大 / 带宽贵</text>
+                <text x="83" y="216" text-anchor="middle" font-size="9.5" fill="#64748b">按块顺序拉取</text>
+              </g>
+
+              <!-- Step 1: MTE2 -->
+              <g id="ac-mte2" class="val-svg-node">
+                <rect x="192" y="84" width="132" height="148" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+                <text x="258" y="112" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">① MTE2 搬入</text>
+                <text x="258" y="134" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">DataCopy DMA</text>
+                <text x="258" y="158" text-anchor="middle" font-size="10" fill="#334155">HBM → L1 / UB</text>
+                <text x="258" y="178" text-anchor="middle" font-size="9.5" fill="#047857">异步预取下一块</text>
+                <text x="258" y="200" text-anchor="middle" font-size="9.5" fill="#64748b">支持 ND→NZ 随路重排</text>
+              </g>
+
+              <!-- Step 2: Ping-Pong L1/UB -->
+              <g id="ac-pingpong" class="val-svg-node">
+                <rect x="360" y="56" width="176" height="114" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                <text x="448" y="79" text-anchor="middle" font-size="12" font-weight="750" fill="#92400e">② L1/UB 双缓冲</text>
+                <rect x="376" y="90" width="144" height="30" rx="6" fill="#fef3c7" stroke="#f59e0b" />
+                <text x="448" y="109" text-anchor="middle" font-size="10" font-weight="750" fill="#78350f">Ping 槽：Tile[k] 正在算</text>
+                <rect x="376" y="126" width="144" height="30" rx="6" fill="#dbeafe" stroke="#60a5fa" />
+                <text x="448" y="145" text-anchor="middle" font-size="10" font-weight="750" fill="#1e40af">Pong 槽：Tile[k+1] 预取</text>
+              </g>
+
+              <!-- Step 3: Cube / Vector -->
+              <g id="ac-compute" class="val-svg-node">
+                <rect x="576" y="56" width="212" height="114" rx="12" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
+                <text x="682" y="79" text-anchor="middle" font-size="12" font-weight="750" fill="#065f46">③ Cube / Vector 计算</text>
+                <rect x="592" y="90" width="180" height="30" rx="6" fill="#d1fae5" stroke="#10b981" />
+                <text x="682" y="109" text-anchor="middle" font-size="10" font-weight="750" fill="#064e3b">Cube: 16×16 矩阵砖块狂飙</text>
+                <rect x="592" y="126" width="180" height="30" rx="6" fill="#e0f2fe" stroke="#38bdf8" />
+                <text x="682" y="145" text-anchor="middle" font-size="10" font-weight="750" fill="#0369a1">Vector: 规约 / 逐元素高吞吐</text>
+              </g>
+
+              <!-- Step 4: On-Chip Fused Post-Process -->
+              <g id="ac-fuse" class="val-svg-node">
+                <rect x="360" y="194" width="268" height="94" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="2" />
+                <text x="494" y="218" text-anchor="middle" font-size="12" font-weight="750" fill="#4c1d95">④ 融合后处理（绝不出 UB！）</text>
+                <text x="494" y="239" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">AddRMSNorm / RoPE / SwiGLU / MXFP Quant</text>
+                <text x="494" y="259" text-anchor="middle" font-size="10" fill="#334155">多道工序原地接力，零中间 HBM 落盘</text>
+                <text x="494" y="276" text-anchor="middle" font-size="9.5" fill="#047857">把中间结果压成低比特后再交 MTE3</text>
+              </g>
+
+              <!-- Step 5: MTE3 -->
+              <g id="ac-mte3" class="val-svg-node">
+                <rect x="664" y="194" width="124" height="94" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+                <text x="726" y="220" text-anchor="middle" font-size="12" font-weight="750" fill="#1e3a8a">⑤ MTE3 写回</text>
+                <text x="726" y="241" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">UB → HBM</text>
+                <text x="726" y="261" text-anchor="middle" font-size="9.5" fill="#047857">仅写出终态结果</text>
+                <text x="726" y="278" text-anchor="middle" font-size="9.5" fill="#64748b">与计算并行掩盖</text>
+              </g>
+
+              <!-- Right: HBM Out -->
+              <g id="ac-hbm-out" class="val-svg-node">
+                <rect x="834" y="122" width="126" height="148" rx="12" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
+                <text x="897" y="152" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">HBM 终态结果</text>
+                <text x="897" y="176" text-anchor="middle" font-size="10" font-family="monospace" fill="#047857">FP4 / FP8 / BF16</text>
+                <rect x="848" y="190" width="98" height="24" rx="5" fill="#d1fae5" stroke="#6ee7b7" />
+                <text x="897" y="206" text-anchor="middle" font-size="9.5" font-weight="750" fill="#064e3b">总访存降 60%+</text>
+                <text x="897" y="236" text-anchor="middle" font-size="9.5" fill="#475569">1 次 Kernel 闭环</text>
+                <text x="897" y="254" text-anchor="middle" font-size="9.5" fill="#64748b">直喂下一算子</text>
+              </g>
+
+              <!-- Flow Edges -->
+              <path id="ac-e1" class="val-svg-edge" d="M 146 158 L 190 158" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-end="url(#fus2-arr-blue)" />
+              <path id="ac-e2" class="val-svg-edge" d="M 324 128 L 358 116" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#fus2-arr-amber)" />
+              <path id="ac-e3" class="val-svg-edge" d="M 536 112 L 574 112" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#fus2-arr-emerald)" />
+              <path id="ac-e4" class="val-svg-edge" d="M 620 170 L 560 192" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#fus2-arr-violet)" />
+              <path id="ac-e5" class="val-svg-edge" d="M 628 241 L 662 241" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-end="url(#fus2-arr-blue)" />
+              <path id="ac-e6" class="val-svg-edge" d="M 788 232 L 832 212" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#fus2-arr-emerald)" />
+            </svg>
+          </div>
+          <div class="val-controls" data-val-controls></div>
+          <div class="val-readout" data-val-readout></div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 4: 源码锚点与实战延伸
+           ================================================================ -->
+      <section class="val-section" id="sec-fusion-practice">
+        <div class="val-sec-head">
+          <span class="val-sec-num">04</span>
+          <h2>origin/main 源码实证锚点与延伸精读</h2>
+          <span class="val-sec-tag">三层全景索引 · 实战联动</span>
+        </div>
+
+        <div class="val-callout info">
+          <strong>算子落地选型口诀：</strong>
+          能靠 <strong>Layer 1 FX Pass</strong> 自动合并的绝不重复造核；新模型 0-Day 向量逻辑首选 <strong>Layer 2 Triton-Ascend</strong> 当天跑通；只有稳态高频热点、Cube+Vector 跨单元协同或通算融合核心，才沉淀进 <strong>Layer 3 Ascend C / ACLNN</strong>！
+        </div>
+
+        <div class="val-anchors">
+          <div class="val-anchors-head">
+            <span class="val-anchors-title">origin/main 源码实证锚点（三层算子栈全景）</span>
+            <span class="val-anchors-commit">commit 5f81808e1</span>
+          </div>
+          <ul class="val-anchor-list">
+            <li><span class="val-path">vllm_ascend/ops/ (299 文件 / 202 .py)</span> <span class="val-sym">layernorm.py / rotary_embedding.py / activation.py / linear.py</span> <span class="val-anchor-desc">Layer 1 算子封装：<code>AscendRMSNorm / GemmaRMSNorm / RMSNormGated</code>、<code>AscendRotaryEmbedding / DeepseekScaling / MRotary</code>、<code>AscendSiluAndMul / SwigluStepAndMul / SwigluOAIAndMul</code></span></li>
+            <li><span class="val-path">vllm_ascend/ops/register_custom_ops.py</span> <span class="val-sym">_maybe_all_gather_and_maybe_unpad_impl / _maybe_pad_and_reduce_impl / _quantize_impl</span> <span class="val-anchor-desc">向 PyTorch 注册自定义 Ascend 算子接口，保证 FX 图捕获与自定义核无缝桥接</span></li>
+            <li><span class="val-path">vllm_ascend/compilation/graph_fusion_pass_manager.py &amp; passes/ (10 .py)</span> <span class="val-sym">AddRMSNormQuantFusionPass / QKNormRopeFusionPass / MatmulReduceScatterFusionPass</span> <span class="val-anchor-desc">含 <code>AddRMSNormDynamic(MX)QuantPattern</code>、<code>QKVNormRopeFusionPattern</code>、<code>MulsAddFusionPass</code>、<code>AllGatherChunkNoOpCleanupPass</code>、<code>NoOpEliminationPass</code></span></li>
+            <li><span class="val-path">vllm_ascend/ops/triton/ (143 .py / 126 非 __init__)</span> <span class="val-sym">hisparse.py / fused_gdn_gating.py / eplb.py / ascend_jit_warmup.py</span> <span class="val-anchor-desc">Layer 2 根层 44 核 + 16 子域（含 <code>fla/</code>, <code>kda/</code>, <code>mamba/</code>, <code>linearnorm/</code>, <code>sample/</code>, <code>spec_decode/</code>）</span></li>
+            <li><span class="val-path">vllm_ascend/ops/triton/{activation,batch_invariant,block_table,dcp,step5,gdn}/</span> <span class="val-sym">swiglu_quant.py / batch_invariant/* / compute_slot_mappings.py / dcp_a2a.py / fused_qknorm_rope.py</span> <span class="val-anchor-desc">覆盖 SwiGLU 量化、批不变性（matmul/rmsnorm/softmax/mean）、块表、DCP 合并、Step5 融合及 <code>gdn_recoverssm_commit/verify.py</code></span></li>
+            <li><span class="val-path">csrc/aclnn_torch_adapter/</span> <span class="val-sym">NPUBridge.cpp / NPUStorageImpl.cpp / op_api_common.h</span> <span class="val-anchor-desc">Layer 3 核心桥接层（<code>csrc/</code> 共 1,558 个文件）：PyTorch Tensor 零拷贝映射到 ACLNN / Ascend C</span></li>
+            <li><span class="val-path">csrc/moe/ &amp; csrc/attention/</span> <span class="val-sym">add_rms_norm_bias / rms_norm_cast / rms_norm_dynamic_quant / inplace_partial_rotary_mul</span> <span class="val-anchor-desc">以及 <code>dequant_swiglu_quant</code>、<code>swiglu_group_quant</code>、<code>situ_mx_quant</code>、<code>grouped_matmul_situ_quant</code></span></li>
+            <li><span class="val-path">csrc/gmm/ &amp; csrc/mla_preprocess/</span> <span class="val-sym">grouped_matmul_swiglu_quant_v2 / _weight_nz_tensor_list · mla_preprocess_torch_adpt.h</span> <span class="val-anchor-desc">多专家融合矩阵乘与 MLA 端到端超级前处理（含 <code>op_host/</code> Tiling 与 <code>op_kernel/</code>）</span></li>
+          </ul>
+        </div>
+
+        <div class="val-links-bar">
+          <span class="val-links-label">延伸精读：</span>
+          <a class="val-link-pill wiki" href="../wiki/model-layers.html">Wiki · 模型的一层</a>
+          <a class="val-link-pill wiki" href="../wiki/quantization.html">Wiki · 量化与 MXFP 算子</a>
+          <a class="val-link-pill wiki" href="../wiki/graph-mode.html">Wiki · 图模式与 FX Pass</a>
+          <a class="val-link-pill pr" href="../prs/pr-22872/index.html">PR #22872 · 原生 AllGather + MXFP</a>
+          <a class="val-link-pill pr" href="../prs/pr-23346/index.html">PR #23346 · A5 多流门控</a>
+        </div>
+      </section>
+
+      <!-- Footer Navigation -->
+      <nav class="val-footer-nav" aria-label="模块切换">
+        <a href="operators-moe.html">← 上一模块：3B FusedMoE 通算族</a>
+        <a href="../prs/index.html">进入 PR 实战馆：真实优化案例 →</a>
+      </nav>
+    </main>
+  </div>
+
+  <script src="../shared/player.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      if (!window.VAL) return;
+
+      /* ===== Interactive Stage 1: Unfused vs Fused HBM Traffic Switcher ===== */
+      VAL.createSwitcher("#stage-fusion-compare", {
+        allGroups: ["fus-grp-norm", "fus-grp-swiglu", "fus-grp-qknorm"],
+        tensorLabel: "源码融合入口与覆盖层级",
+        scenarios: [
+          {
+            id: "addrmsnorm",
+            label: "1. AddRMSNorm + Dynamic Quant",
+            badge: "AddRMSNorm+Quant",
+            tone: "emerald",
+            headline: "3 核合一：残差相加、归一化与动态/MXFP 量化全部留在 UB，省掉 60%+ HBM 搬运",
+            insight: "Transformer 每层要走两次 AddRMSNorm。拆开执行时 tmp1 和 tmp2 两个大张量反复刷写 HBM；经 AddRMSNormQuantFusionPass 自动替换融合核后，数据进片上 UB 一次算完直接吐出量化张量！",
+            showGroups: ["fus-grp-norm"],
+            activeIds: ["fn-u-hbm", "fn-u-k1", "fn-u-k2", "fn-u-k3", "fn-f-in", "fn-f-ub", "fn-f-out"],
+            edgeIds: ["fn-ue1", "fn-ue2", "fn-ue3", "fn-fe1", "fn-fe2", "fn-fe3", "fn-fe4"],
+            tensor: [
+              "FX Pass: AddRMSNormQuantFusionPass (Dynamic / DynamicMX)",
+              "Ascend C: csrc/moe/add_rms_norm_bias · csrc/attention/rms_norm_dynamic_quant"
+            ],
+            metrics: [
+              { label: "HBM 读写趟数", value: "7 趟 → 2 趟", tone: "emerald" },
+              { label: "访存流量省幅", value: "↓ ~65%", tone: "violet" },
+              { label: "Kernel 启动", value: "3 次 → 1 次", tone: "blue" }
+            ]
+          },
+          {
+            id: "swiglu",
+            label: "2. SwiGLU + MXFP Quant",
+            badge: "SwiGLU+MXFP",
+            tone: "violet",
+            headline: "宽维中间激活零落盘：反量化、SiLU 门控与 MXFP 原地量化在 UB 一气呵成",
+            insight: "FFN/MoE 隐藏扩张维度极宽，先写 BF16 激活回 HBM 再读出来量化极其浪费带宽。融合核在 UB 原地算完 SiLU(Gate)*Up 直接量化成 FP4/FP8 + E8M0 scale 写回，读写总量双双暴降！",
+            showGroups: ["fus-grp-swiglu"],
+            activeIds: ["fs-u-hbm", "fs-u-k1", "fs-u-k2", "fs-u-k3", "fs-f-in", "fs-f-ub", "fs-f-out"],
+            edgeIds: ["fs-ue1", "fs-ue2", "fs-ue3", "fs-fe1", "fs-fe2", "fs-fe3", "fs-fe4"],
+            tensor: [
+              "Triton: vllm_ascend/ops/triton/activation/swiglu_quant.py",
+              "Ascend C: csrc/moe/dequant_swiglu_quant · swiglu_group_quant · situ_mx_quant"
+            ],
+            metrics: [
+              { label: "HBM 读写趟数", value: "6 趟 → 2 趟", tone: "emerald" },
+              { label: "访存流量省幅", value: "↓ 65%~75%", tone: "violet" },
+              { label: "Kernel 启动", value: "3 次 → 1 次", tone: "blue" }
+            ]
+          },
+          {
+            id: "qknorm",
+            label: "3. QKNorm + RoPE",
+            badge: "QKNorm+RoPE",
+            tone: "blue",
+            headline: "FX 编译期自动捕获合并，Q/K 归一化与位置旋转 1 趟直喂 Attention",
+            insight: "Qwen3 等现代架构普遍开启 QK-Norm，若与 RoPE 拆成 3 个独立核，小 Batch Decode 的 Host 启动延迟与多趟访存就会非常刺眼。QKNormRopeFusionPass 静态图下自动替换为单核原地旋转。",
+            showGroups: ["fus-grp-qknorm"],
+            activeIds: ["fq-u-hbm", "fq-u-k1", "fq-u-k2", "fq-u-k3", "fq-f-in", "fq-f-ub", "fq-f-out"],
+            edgeIds: ["fq-ue1", "fq-ue2", "fq-ue3", "fq-fe1", "fq-fe2", "fq-fe3"],
+            tensor: [
+              "FX Pass: QKNormRopeFusionPass (QKNormRope / QKVNormRope Pattern)",
+              "Kernel: triton/step5/fused_qknorm_rope.py · csrc/attention/inplace_partial_rotary_mul"
+            ],
+            metrics: [
+              { label: "HBM 读写趟数", value: "6 趟 → 2 趟", tone: "emerald" },
+              { label: "访存流量省幅", value: "↓ ~66%", tone: "violet" },
+              { label: "Kernel 启动", value: "3 次 → 1 次", tone: "blue" }
+            ]
+          }
+        ]
+      });
+
+      /* ===== Interactive Stage 2: 5-Step Ascend AI Core 3-Stage Pipeline ===== */
+      VAL.createStepper("#stage-aicore-pipe", {
+        defaultSpeedMs: 2000,
+        tensorLabel: "当前流水段硬件行为与收益",
+        steps: [
+          {
+            badge: "Step 1/5 · MTE2 搬入",
+            title: "DMA 引擎 MTE2 按 Tiling 切块从 HBM 异步搬入片上 L1 / UB",
+            caption: "HBM 虽有几十 GB 容量但访问很慢；MTE2 负责把大张量切成适配片上容量的小块 Tile[k] 搬进 AI Core，且可在搬运途中顺手完成 ND→NZ 硬件排布转换，不占算力周期。",
+            tensor: [
+              "Path: HBM [T, H] ──(MTE2 DMA)──▶ L1 / UB Tile[k]",
+              "Host Tiling: op_host/ 按 UB 字节预算切分块大小"
+            ],
+            activeIds: ["ac-hbm-in", "ac-mte2"],
+            edgeIds: ["ac-e1", "ac-e2"],
+            metrics: [
+              { label: "执行单元", value: "MTE2 搬入引擎", tone: "blue" },
+              { label: "核心策略", value: "异步预取 + 随路重排", tone: "emerald" }
+            ]
+          },
+          {
+            badge: "Step 2/5 · 双缓冲 Ping-Pong",
+            title: "L1 / UB 切分 Ping 与 Pong 双槽，用搬运时间死死掩盖计算时间",
+            caption: "如果搬完一块再算、算完再搬，搬运引擎和计算单元永远各闲一半！Tiling 把 UB 一分为二：当计算单元猛算 Ping 槽里的 Tile[k] 时，MTE2 同步把 Tile[k+1] 填进 Pong 槽，实现零空等接力。",
+            tensor: [
+              "Ping Buffer: Tile[k] (Compute 占用)  ||  Pong Buffer: Tile[k+1] (MTE2 预取)",
+              "原理: T_total ≈ max(T_mte2, T_compute, T_mte3)"
+            ],
+            highlightClass: "tone-amber",
+            activeIds: ["ac-mte2", "ac-pingpong"],
+            edgeIds: ["ac-e2", "ac-e3"],
+            metrics: [
+              { label: "内存位置", value: "片上 L1 / UB SRAM", tone: "amber" },
+              { label: "流水效益", value: "搬算重叠零气泡", tone: "emerald" }
+            ]
+          },
+          {
+            badge: "Step 3/5 · Cube / Vector 猛算",
+            title: "Cube 以 16×16 砖块拉满矩阵算力，Vector 同步执行向量变换",
+            caption: "数据抵达片上后，L1 喂给 Cube 单元以 16×16 基本砖块执行超高算力乘加（如 GMM / MLA），UB 则喂给 Vector 单元执行归约、归一化与激活——算力与带宽在片上彻底解绑。",
+            tensor: [
+              "Cube Unit: 16×16×16 矩阵乘累加 (L1 → L0A/L0B → L0C)",
+              "Vector Unit: 宽向量 SIMD 并行计算 (UB → UB)"
+            ],
+            highlightClass: "tone-emerald",
+            activeIds: ["ac-pingpong", "ac-compute"],
+            edgeIds: ["ac-e3", "ac-e4"],
+            metrics: [
+              { label: "矩阵砖块", value: "16×16 对齐吃满 Cube", tone: "emerald" },
+              { label: "片上带宽", value: "远高于 HBM 10x+", tone: "blue" }
+            ]
+          },
+          {
+            badge: "Step 4/5 · 融合后处理不出 UB",
+            title: "RMSNorm / RoPE / SwiGLU / MXFP 量化在 UB 原地接力，绝不落盘",
+            caption: "这正是「算子融合」最值钱的瞬间：上一步算出的中间块根本不写回 HBM，直接留在片上 UB 连续完成激活与低比特量化（如 situ_mx_quant / swiglu_quant），省掉 4~6 趟昂贵 HBM 往返！",
+            tensor: [
+              "In-UB Fusion: Compute Out → SwiGLU / RMSNorm → INT8 / MXFP4·8",
+              "中间 HBM 读写量 = 0 字节！"
+            ],
+            highlightClass: "tone-violet",
+            activeIds: ["ac-compute", "ac-fuse"],
+            edgeIds: ["ac-e4", "ac-e5"],
+            metrics: [
+              { label: "中间落盘", value: "0 字节写 HBM", tone: "violet" },
+              { label: "典型案例", value: "GMM V2 / AddRMSNormQuant", tone: "emerald" }
+            ]
+          },
+          {
+            badge: "Step 5/5 · MTE3 压缩写回",
+            title: "MTE3 把终态（常已量化）结果一次性写回 HBM，完成单核闭环",
+            caption: "当最后一道工序完成，MTE3 搬出引擎将结果块写回 HBM，同时 Cube/Vector 早已无缝切到下一块 Ping/Pong 继续算。整套流程仅启动 1 次 Kernel、只进出 1 趟 HBM，带宽与延迟双赢！",
+            tensor: [
+              "Path: UB Final Tile ──(MTE3 DMA)──▶ HBM Final Output",
+              "端到端收益: HBM 访存 ↓60%~75% · Kernel 启动数 3~8 → 1"
+            ],
+            highlightClass: "tone-emerald",
+            activeIds: ["ac-fuse", "ac-mte3", "ac-hbm-out"],
+            edgeIds: ["ac-e5", "ac-e6"],
+            metrics: [
+              { label: "执行单元", value: "MTE3 搬出引擎", tone: "blue" },
+              { label: "综合收益", value: "1 趟 HBM + 1 次启动", tone: "emerald" }
+            ]
+          }
+        ]
+      });
+    })();
+  </script>
+</body>
+</html>
