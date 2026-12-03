@@ -1,0 +1,268 @@
+# 负载均衡：请求分发与专家放置
+
+四个处理单元各接两条请求。第一个单元拿到两篇长输入，其余拿到的都是短输入。单看请求数，每边都是两条，第一边仍可能更忙。再往模型内部看，混合专家层（MoE）会让每个 Token 只找选中的几个专家计算。如果大量 Token 找的是同一个专家，等它结果的处理单元也会受影响。
+
+入口的 DPLB 给新请求找一个处理队列。专家层的 EPLB 决定每个专家的权重存在哪、要放几份相同副本。一路跟着新请求选队列，另一路跟着 Token 找专家，就能看出它们分别在给谁分担工作。
+
+## DP rank 与 EP rank 的职责
+
+数据并行（DP）侧分请求。每个引擎有自己的调度器、请求队列和 KV 缓存。专家并行（EP）侧分专家。专家放在不同的设备进程上，输入发到要用的专家所在进程，再取回计算结果。下文的 rank 指成员在对应并行组里的编号。
+
+在 Dense 的独立服务副本中，每个副本可以各算各的。使用 DP Attention 加 EP MoE 时，不能再把每个 DP rank 都叫作“完整模型副本”：Attention 按各自 TP 组执行，MoE 专家则跨 EP 组分布。常规 DP、TP、EP 组合下，EP 组大小为 DP 数乘 TP 数。例如 DP=4、TP=2，有四个请求调度单元、八个设备 worker；不是四张卡各放一份全部专家。[DP 部署](https://docs.vllm.ai/en/latest/serving/data_parallel_deployment/) · [EP 部署](https://docs.vllm.ai/en/latest/serving/expert_parallel_deployment/)
+
+![DPLB 选择请求归属，EPLB 调整各逻辑专家的副本数和存放位置；DP 与 EP 是不同维度](assets/lb-two-levels.svg)
+
+图中用 TP=1 简化编号，因此一个设备可以同时标为某个 DP rank 和某个 EP rank。两个标签是在描述同一批资源的不同职责，并非前后连接的两套机器。
+
+| 观察位置 | DPLB | EPLB |
+| --- | --- | --- |
+| 被分配的对象 | 新请求及其 engine 归属 | 一层 MoE 的专家副本与专家任务 |
+| 负载线索 | waiting、running、在途请求、KV 压力等 | 每个逻辑/物理专家收到的有效 token 任务数 |
+| 调整的状态 | 请求送往哪个队列 | 专家放置表、逻辑到物理副本的映射 |
+| 不会自动完成的事 | 搬走已有请求的 KV 与执行状态 | 把 Router 选中的热门专家换成另一个冷门专家 |
+
+## DPLB 怎样选择目标 rank？
+
+普通新请求到来时，入口要选择一个 DP engine。所查的内置策略综合等待请求数、运行请求数、KV 使用率，以及当前 API client 已发出但尚未结束的请求数，选择评分较低的 engine。最后一项能补上尚未反映在上报数据中的新请求。
+
+令 w 为等待请求数（waiting），r 为运行请求数（running），u 为 KV 使用比例，i 为本 API client 尚未结束的请求数，C 为 API client 数。评分为：
+
+```text
+基础分 = max(C × i, w + r)
+KV 压力项 = 6 × w × max(0, u − 0.5)
+总分 = 基础分 + KV 压力项
+```
+
+这里的 6 和 0.5 来自所核查的选择路径，是启发式系数；分数没有毫秒单位，也不是预测完成时间。官方部署文档仍把 KV 感知列为可扩展方向，而该源码路径已经包含这个压力项。阅读部署文档时，要再对照实际运行的 `get_core_engine_for_request()`，不能把两处描述当成同一套策略。
+
+下面假设只有一个 API client。对每个 rank，该 client 的在途请求数都没有超过上报的等待与运行请求数之和：
+
+| DP rank | waiting | running | KV 使用率 | 基础分 | KV 压力项 | 总分 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 0 | 8 | 35% | 8 | 0 | 8 |
+| 1 | 2 | 2 | 40% | 4 | 0 | **4** |
+| 2 | 1 | 1 | 90% | 2 | 2.4 | 4.4 |
+| 3 | 0 | 5 | 80% | 5 | 0 | 5 |
+
+只比较请求总数会选 rank 2；加入这里的 KV 压力项后会选 rank 1。rank 3 的 KV 使用率也高，但没有 waiting，这一项为零。不能把这段代码概括为“永远选显存最空的卡”。
+
+<!-- DPLB_LAB -->
+
+<!-- DETAILS: 内置入口怎样调用评分，哪些请求跳过评分 -->
+
+先看内置请求入口。`DPLBAsyncMPClient.add_request_async()` 调用 `get_core_engine_for_request()`，再把 ADD 消息发给选定 engine。已绑定的流式输入会话沿 `reqs_in_flight[request_id]` 回原 engine。显式指定 DP rank 的请求也跳过评分。普通新请求才根据 engine 上报的状态和当前 client 的在途计数选择。[入口和请求归属](https://github.com/vllm-project/vllm/blob/544f182d/vllm/v1/engine/core_client.py#L1600-L1616) · [选择分支](https://github.com/vllm-project/vllm/blob/544f182d/vllm/v1/engine/core_client.py#L1743-L1804)
+
+<!-- /DETAILS -->
+
+### 遥测快照与本地在途请求
+
+engine 上报的是某一时刻的队列与 KV 情况，这份数据称为遥测快照。新请求可能已经送出，快照却还没更新。因此，client 每次选完目标，就立即给本地 waiting 估计加 C，并增加该 engine 的未结束请求计数 `engine_inflight`。多个候选得分相同，扫描起点每次向前轮转。
+
+新快照替换 `lb_engines` 时，本地 waiting 增量会随旧快照消失，`engine_inflight` 仍在。比如 C=2，client 已向 rank 0 发送一条未完成请求，即使此时收到 rank 0 的旧空队列快照，基础分仍至少是 2。engine 送回 `finished_requests` 后，client 按请求 ID 找到归属并减去在途计数。上面的交互固定遥测，演示新请求如何更新这些本地估计。[快照替换](https://github.com/vllm-project/vllm/blob/544f182d/vllm/v1/engine/core_client.py#L1570-L1594) · [计数与轮转](https://github.com/vllm-project/vllm/blob/544f182d/vllm/v1/engine/core_client.py#L1743-L1818)
+
+`EngineCore._maybe_publish_request_counts()` 在请求计数变化时构造 `SchedulerStats`，同时取当时的 KV 使用率。长 Decode 请求的 KV 占用可能持续增长。如果等待和运行请求数都没变，coordinator 看到的仍是上次上报的 KV 使用率。MoE lockstep 路径还随统计发送 wave 和 step 编号，coordinator 据此保留步边界的快照。排查压力项时，要把 client 当时读到的 KV 使用率和实际队列变化对齐。[engine 的上报条件](https://github.com/vllm-project/vllm/blob/544f182d/vllm/v1/engine/core.py#L2426-L2442) · [coordinator 的快照处理](https://github.com/vllm-project/vllm/blob/544f182d/vllm/v1/engine/coordinator.py#L372-L406)
+
+### Internal、external 与 hybrid 的请求入口
+
+internal 在 API server 内选 DP engine；external 由外部 router 选择独立 endpoint；hybrid 先由外部选择节点，再由节点内 API server 选择本地 engine。这种两级路由只决定新请求的去向，已有请求仍由原 engine 处理。外部策略可以使用不同指标，但不能把外部 proxy 的启发式写成内置 DPLB 的默认算法。[三种入口拓扑](https://docs.vllm.ai/en/latest/serving/data_parallel_deployment/)
+
+例如 Ascend 的一个外部 proxy 示例把 `request_length` 加上部分输出上限作为分数；沿调用方看，这个长度来自 `len(req_body)`，实际是请求体字节数，并非分词后的输入 token 数。字节长度与输出 token 上限混合，只能粗略估计这个示例中各请求的工作量，不能当成通用工作量公式。Prefix locality 还需知道这个请求能在哪里复用缓存；仅有 KV 使用率并不提供这份命中信息。[外部 proxy 的评分及调用方](https://github.com/vllm-project/vllm-ascend/blob/main/examples/dynamic_bucket_load_balancer/hybrid_proxy_server.py)
+
+## 请求数相同，为什么各 rank 的工作量不同？
+
+假设四个独立 Dense 服务 rank 各接两条请求。rank 0 的两条各需要九个工作量单位，另外六条各需要三个单位。请求数都是二，累计工作量却是 `[18,6,6,6]`。例中的单位表示假设的剩余工作量，与输入 token 数或实际耗时没有固定的换算关系。
+
+![四个独立服务 rank 请求数相同，工作量仍不同；入口 DPLB 只安排新请求，不搬走已有 KV](assets/dplb-rank-work.svg)
+
+同样是 Decode，上下文更长会改变 KV 访问量；同样是一个请求，长 Prefill 与短 Decode 的本轮工作也不同。入口可以按请求数路由，但只知道各 rank 都有两条请求，还无法推算它们需要多少设备时间。
+
+入口 DPLB 可以把新请求分给负载较低的 rank，让 rank 0 继续处理已有请求。这些请求的 KV、调度进度和流式会话都保留在 rank 0。若要把它们迁到 rank 2，还须交接 KV 和请求状态，让目标端的 Host 与 Device 能按原进度继续执行。
+
+### MoE 的跨 rank 等待
+
+上图中的服务副本独立运行，每个副本处理完请求就能返回结果，无须每轮等待其他 rank。DP Attention 加 EP MoE 则不同：各 rank 的输入会参与同一 EP 组的专家通信。某个 DP rank 没有真实请求时，也可能需要 dummy forward 配合集体通信。队列空不等于该设备可以退出这一轮。[MoE 的 DP 协调](https://docs.vllm.ai/en/latest/serving/data_parallel_deployment/)
+
+还要留意 Ascend 的 DyntraLB：它在支持的单节点、PD 分离 Decode 内部 DP 场景，汇总各 rank 的 KV block 负载，暂停本地运行请求、准入等待请求或冻结新准入，并在后续步执行计划。暂停请求保留原 rank 的 KV，不是跨 rank 迁移。它调整的是已经进入系统的调度进度，与上面新请求入口的打分是两处不同控制点。[DyntraLB 的适用场景与行为](https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/user_guide/feature_guide/dyntra_lb.md)
+
+## Router 选定专家后，EPLB 能调整什么？
+
+假设 Router 为一个 token 选中了 E0、E1 两个逻辑专家，并给出各自的路由权重。假设 E0 在三个 rank 上各有一个权重相同的副本，执行时可以选择其中一个。EPLB 调整副本的数量和位置，再把 E0 的任务送到选中的副本；它不把 E0 的任务改算为 E7。
+
+这里的“逻辑专家”指 Router 按编号选中的专家，例如 E0；“物理专家槽”指设备上为一份专家权重预留的存储位置，后文简称专家槽。多个专家槽可以保存同一个逻辑专家的副本。专家槽编号用于查找权重，与请求状态数组的下标、KV 页内偏移无关。
+
+源码中，`BaseRouter._select_experts()` 先得到 `topk_weights` 与逻辑 `topk_ids`，再应用 EPLB 映射。`topk_ids` 从逻辑专家 ID 变成专家槽编号，形状保持 `[T,K]`，`topk_weights` 随原位置传给计算。训练时的负载均衡损失影响模型学到的专家选择分布。推理期 EPLB 按 Router 已选定的逻辑专家分配任务。[Router 与 EPLB 映射](https://github.com/vllm-project/vllm/blob/8b30f56b/vllm/model_executor/layers/fused_moe/router/base_router.py#L246-L290)
+
+下面只看一层、四个 EP rank、八个逻辑专家。四十个真实 token 使用 top-2，共产生八十次专家任务。各 token 选中的两个专家如下。
+
+```text
+16 token → (E0, E1)     8 token → (E0, E2)
+ 8 token → (E3, E4)     4 token → (E5, E6)
+ 4 token → (E5, E7)
+逻辑专家任务数 = [24,16,8,8,8,8,4,4]，合计 80
+```
+
+一次专家任务（expert assignment）表示一个 token 交给一个专家处理。一个 top-2 token 贡献两次任务，不能把八十写成八十个输入 token；图 padding 也不能混入真实负载。负载与映射按 MoE 层保存，同名 E0 在另一层是另一组权重，各层 E0 的任务数要分别统计，各层的权重也要分别安排。[每层映射与负载窗口](https://github.com/vllm-project/vllm/blob/main/vllm/distributed/eplb/eplb_state.py) · [专家计数与副本选择](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/fused_moe/eplb_triton.py)
+
+## 调整专家位置与增加副本
+
+### 八个专家各有一份权重时，交换 E1 与 E7
+
+沿用上一节的八十次任务，先让每个逻辑专家只有一份权重。四个 EP rank 各放两个专家。如果按专家编号连续放置，任务最多的 E0 和 E1 都在 rank 0。把 E1 和 rank 3 的 E7 对调，其他槽位保留原来的专家。
+
+```text
+rank 0  E0+E1 = 40  →  E0+E7 = 28
+rank 1  E2+E3 = 16  →  E2+E3 = 16
+rank 2  E4+E5 = 16  →  E4+E5 = 16
+rank 3  E6+E7 =  8  →  E6+E1 = 20
+```
+
+前后都是八个槽、八十次任务。最忙的 rank 从四十次降到二十八次。E0 的二十四次仍集中在同一处，且每个 rank 还要放另一个至少有四次任务的专家，因此这个约束下的最大值至少是二十八。这次交换按给定的任务数设计。在线执行时，需要交换 E1 和 E7 的权重，再更新 Dispatch 查询的专家映射。
+
+### 同样十二个专家槽，副本放在哪里？
+
+给整个 EP 组预留四个冗余专家槽：八个逻辑专家加四个冗余槽，共十二个专家槽，每个 rank 三个。`num_redundant_experts` 在这里是整个 EP 组的额外槽位数，不是每个 rank 再加四个。
+
+先固定“同一逻辑专家的任务均分给它的副本”这一教学假设。原布局给任务较少的 E4～E7 各安排了一个额外副本，任务最多的 E0 和 E1 却都在 rank 0。新布局为任务较多的专家增加副本，图中比较了各 rank 的任务数。
+
+![相同十二个专家槽，旧专家放置产生 48/16/8/8 次任务，新放置在副本均分假设下得到每 rank 二十次](assets/eplb-placement.svg)
+
+在原布局中，rank 0 承担 E0、E1、E2，即 `24+16+8=48` 次。新布局中 E0 有三个副本，每个八次；E1 两个副本，每个八次；E2 两个副本，每个四次。这样，rank 0 承担 `8+8+4=20` 次任务，另外三个 rank 也各承担二十次。总任务数始终为八十，前后占用的专家槽也始终为十二。
+
+<!-- EPLB_LAB -->
+
+这个布局及其均分假设用于教学。交互中的小数表示期望任务量。把热点从 E0、E1 切换到 E4、E5，可以看到同一布局下哪些 rank 的任务数增加了。
+
+**试一试。** 热度保持不变。如果完全不增加副本，只把 E0 的权重从 rank 0 移到另一个 rank，哪台设备都绕不开的那份工作量有多少？
+
+<!-- DETAILS: 核对答案 -->
+
+只要 E0 仍只有一份，负责它的 rank 就要独自处理 E0 的 24 次任务。移动权重可以换一台设备做这 24 次。要分给多台设备同时处理，还需要多个都能计算 E0 的副本。
+
+<!-- /DETAILS -->
+
+<!-- DETAILS: Ascend V2 怎样把逻辑专家 ID 换成专家槽编号 -->
+
+把新布局的专家槽按 rank 顺序编号，每 rank 三个槽。E0 的逻辑到物理表是 `[0,3,6]`，E1 是 `[1,4]`。所查的 Ascend ModelRunnerV2（MRv2）实现为每层在设备上建立一个形状为 `[1024,E]` 的 INT32 查找表，`E` 为逻辑专家数。源 rank 上第 `i` 行用 `row=i%1024`，对逻辑专家 `e` 选择其第 `(row+源 EP rank+e)%副本数` 个副本。例如 rank 0 的第 0 行选中 E0、E1 时，传给算子的物理 ID 为 `[0,4]`，第二项指向 rank 1 的本地第 1 个专家槽。实际查表按行选出整数专家槽编号，某一批的任务分布会随逻辑 ID 出现在哪些行而变化。[Ascend Router 适配](https://github.com/vllm-project/vllm-ascend/blob/c09d3e20/vllm_ascend/patch/platform/patch_fused_moe.py#L74-L104) · [查表构造](https://github.com/vllm-project/vllm-ascend/blob/c09d3e20/vllm_ascend/ops/fused_moe/eplb.py#L7-L34) · [设备取行与查表](https://github.com/vllm-project/vllm-ascend/blob/c09d3e20/vllm_ascend/ops/triton/eplb.py#L8-L34)
+
+<!-- /DETAILS -->
+
+交换整个专家的权重，可以把原先集中在一个 rank 上的热门专家分开。增加副本还能把同一个热门专家（如 E0）的任务分给多个 rank，但需要存储额外的权重。八个槽的两种布局可以相互比较，十二个槽的两种布局也可以相互比较，这样每组对照的存储容量相同。
+
+### 专家任务均衡后，网络就少发了吗？
+
+沿用上面的两种布局和 80 次任务，把 40 条输入具体排成 `16×(E0,E1), 8×(E0,E2), 8×(E3,E4), 4×(E5,E6), 4×(E5,E7)`。每十条依次交给源 rank 0、1、2、3，源 rank 内从行 0 数起。按上面的 Ascend 整数查表选副本。例如 rank 0 的第 0 行在旧布局里两项都在本地，新布局里 E0 仍在 rank 0，E1 已选到 rank 1，至少要让远端拿到这条激活。
+
+| 计数口径 | 旧布局 | 新布局 |
+| --- | --- | --- |
+| 目的 rank 的专家任务数（rank 0、1、2、3） | 48、16、8、8 | 20、20、20、20 |
+| 每个远端专家任务各记一次（各源 rank） | 0、20、17、12，合计 49 | 11、11、12、6，合计 40 |
+| 同一输入发往同一远端 rank 只记一份（各源 rank） | 0、10、10、11，合计 31 | 10、10、12、6，合计 38 |
+
+旧布局中两个被选中的专家常在同一个远端 rank，若后端可以复用同一份输入，第二个专家能就地取用。新布局把工作摊开，远端专家任务少了，按目的 rank 去重的激活份数却从 31 增到 38。实际 Dispatch 会采用哪种组织方式、传什么精度以及 Combine 需要返回多少，要看本轮算子。Trace 上要同时对照**每个目的 rank 的 GMM 行数**、每个源 rank 发出的激活和整个通信组完成时间。表是固定输入的整数推导，可核对计数；关键路径仍需同配置设备对照。[EP 按目的 rank 复用激活的算例](ep-communication.md)
+
+## 热点专家怎样拖延其他 rank？
+
+按一个简化的执行顺序看上面的例子。dispatch 将任务送到专家所在的 rank。各 rank 完成本地专家计算后，combine 把结果发回原 token 所在的 rank，供后续计算使用。这里假设每次专家任务的耗时相同，两种布局的 dispatch 和 combine 也在相同条件下比较。真实算子有 grouped GEMM、不同消息量和分块重叠，不满足这个简单线性模型。
+
+![四个 EP rank 的计算与通信泳道，展示热点专家结果如何延后 combine 和后续计算；相对阶段，不是设备实测时长](assets/eplb-rank-swimlanes.svg)
+
+先看旧布局的 rank 1：它的十六次专家任务完成了，但自己的 token 若还要接收 rank 0 的热点结果，后续计算就不能开始。Trace 上可能表现为通信 kernel 很长、等待事件或轮询，也可能被其他计算覆盖。斜线区表示等待所需结果的区间，不等于整张卡都在空闲。
+
+再看新布局：在每次任务耗时相同的假设下，最忙的 rank 从执行四十八次任务降到二十次。因此各 rank 完成本地计算、开始交换结果的时间更接近。能否缩短实际迭代，仍取决于 dispatch/combine、网络链路和其他层是否成为新的关键路径。`平均任务数/最大任务数` 可以描述计数均衡程度，不能把它或条长比例直接写成真实加速比。
+
+图中的汇合标记表示后续计算所需的结果到齐，不是在源码中额外插了一次全局 barrier。MC2、DeepEP 等路径可以分块、融合或重叠；分析真实 Trace 时，要根据通信后端的实现，查清哪个算子生成结果、哪个算子在何时使用结果。[Ascend EP 执行与负载记录](https://docs.vllm.ai/projects/ascend/en/latest/developer_guide/Design_Documents/model_runner_v2_eplb.html)
+
+| 真实 Trace 中的现象 | 需要补看的证据 |
+| --- | --- |
+| dispatch 很早出现，通信区间很长 | 对端 Attention/packing 是否更晚完成；传输与等待对端各占多少时间 |
+| 某 rank 的专家计算明显更长 | 同一层各物理专家的有效任务数、真实 GEMM 形状、精度与设备差异 |
+| 各 rank 的专家任务数接近，combine 却迟迟未结束 | 各源/目的消息量、跨节点链路、分块与结果使用的依赖 |
+| 某些 DP 队列很轻，整轮仍慢 | 是否在参与同一 EP 组，是否为 dummy forward，其他 rank 是否较晚才完成前置工作 |
+
+## 专家权重搬移与映射生效
+
+### 从初始放置到运行中重排
+
+改变专家放置时，必须先把权重放到目标位置，再让后续计算使用新映射。否则，任务虽找到了新位置，那里仍可能是另一个专家的权重。
+
+启动时，MRv2 先按初始放置加载专家权重。配置了冗余时，Ascend 会把初始冗余槽分摊到 EP rank。在线收集到热度后，策略才为每个 MoE 层计算新的专家布局。上游 `default` 按逻辑专家热度分配副本，再按每 rank 的固定容量放置。Ascend 的 `stair` 还考虑窗口内的负载波动、是否达到重排阈值以及权重迁移预算。[MRv2 初始放置与重排](https://docs.vllm.ai/projects/ascend/en/latest/developer_guide/Design_Documents/model_runner_v2_eplb.html#rearrangement-and-weight-views) · [上游默认策略](https://github.com/vllm-project/vllm/blob/main/vllm/distributed/eplb/policy/default.py) · [STAIR 参数](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/expert_parallelism_load_balancer.html#tuning-suggestions)
+
+<!-- DETAILS: 从算子计数还原每个逻辑专家的负载 -->
+
+Ascend MRv2 的计数来自 MoE 算子返回的本地专家 `expert_tokens`。`group_list_type=1` 时逐项就是计数，`group_list_type=0` 时要对累积值做差。例如 `[8,16,20]` 转为 `[8,8,4]`。采样开关打开时，rank 1 把这三个数累加到全局物理编号 3～5 对应的计数位置。分析某 rank 的计算压力时，可以在这一层对三个专家槽求和。做重排计划时，STAIR 把窗口中的物理计数按 `physical_to_logical_map` 累加回逻辑专家，再跨 EPLB rank 汇总。比如 E0 对应的 0、3、6 号槽各有 8 次，则这一层的逻辑专家 E0 共收到 24 次任务。[算子计数如何汇总](https://github.com/vllm-project/vllm-ascend/blob/c09d3e20/vllm_ascend/ops/fused_moe/routed_experts.py#L333-L355) · [计数格式与槽偏移](https://github.com/vllm-project/vllm-ascend/blob/c09d3e20/vllm_ascend/ops/triton/eplb.py#L37-L59) · [STAIR 的窗口汇总](https://github.com/vllm-project/vllm-ascend/blob/c09d3e20/vllm_ascend/distributed/eplb/eplb_state.py#L318-L422)
+
+<!-- /DETAILS -->
+
+上游的 `--expert-placement-strategy` 属于初始放置选项。它的 `round_robin` 模式还有分组专家和通信后端等前提，启用 EPLB 时上游会将该选项回退为 `linear`。MRv2 运行中的重排由 `--eplb-config.policy` 选择策略。[上游初始放置策略检查](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/fused_moe/expert_map_manager.py)
+
+在前面交换 E1 和 E7 的八槽算例中，E1 的新槽原先存的是 E7。只有等新槽装好 E1 的权重，下一批才可以按新表把 E1 的任务送到那里。若使用 W8A8，搬移的权重视图还要包含计算读取的量化尺度。[MRv2 权重视图](https://docs.vllm.ai/projects/ascend/en/latest/developer_guide/Design_Documents/model_runner_v2_eplb.html#rearrangement-and-weight-views)
+
+![EPLB 低频控制路径：统计、计划、权重就绪、映射发布与工作区复用，和每轮 MoE 数据路径分开](assets/eplb-control-cycle.svg)
+
+MRv2 沿用上游的异步控制路径。后台先把待搬移的专家权重送入中间缓冲，前台确认缓冲就绪后，将权重逐层写入计算实际使用的位置，再提交该层的新映射。Ascend 在原查找表上更新设备端的映射。等权重写入和映射更新都完成后，后台才可以复用中间缓冲。这个过程只更新发生变化的槽位。目标 rank 如果已有所需专家，可以从本地复制，否则要从持有该专家的 rank 接收。[权重搬移与源槽选择](https://github.com/vllm-project/vllm/blob/main/vllm/distributed/eplb/rebalance_execute.py) · [Ascend 写入权重与更新映射](https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/patch/platform/patch_eplb.py)
+
+### vLLM-Ascend 四卡 MRv2 服务配置
+
+下面从 Ascend 的 A3 四卡回归用例取模型、并行拓扑和冗余预算，写成服务启动示例。这里 PCP=1，两组 DP 各有两个 TP rank，MoE 的 EP 组共四个 rank。每层有 128 个路由专家，加四个冗余槽后每 rank 放 33 个。上游测试检查回答前缀及异步周期提交日志，这条服务命令仍待目标 NPU 实测。[Ascend 四卡回归配置](https://github.com/vllm-project/vllm-ascend/blob/main/tests/e2e/pull_request/four_card/test_qwen3_mrv2_eplb.py) · [W8A8 模型配置](https://www.modelscope.cn/models/vllm-ascend/Qwen3-30B-A3B-W8A8/resolve/master/config.json)
+
+把模型路径换成已下载的 W8A8 权重目录。本例明确启用 ModelRunnerV2；启动日志还须确认实际 Runner 与 EPLB 配置。已默认使用 V2 的版本不再需要切换环境变量。[Runner 配置](https://github.com/vllm-project/vllm-ascend/pull/20097)
+
+```sh
+export VLLM_USE_V2_MODEL_RUNNER=1
+unset DYNAMIC_EPLB EXPERT_MAP_RECORD
+
+vllm serve /models/Qwen3-30B-A3B-W8A8 \
+  --data-parallel-size 2 \
+  --tensor-parallel-size 2 \
+  --quantization ascend \
+  --max-model-len 2048 \
+  --enable-expert-parallel \
+  --enable-eplb \
+  --eplb-config.num_redundant_experts 4
+```
+
+- `--enable-expert-parallel` 让专家跨 rank 放置，`--enable-eplb` 开启按运行负载更新放置的控制器。
+- `--eplb-config.num_redundant_experts` 是整个 EP 组每层的额外槽位数。逻辑专家数加冗余数必须能被 EP 组大小整除。A2 要求冗余数为 0，支持 EPLB 的组合仍可调整已有专家的位置。
+- `--eplb-config.window_size` 默认取最近 1000 步的负载，`--eplb-config.step_interval` 默认间隔 3000 步尝试重排。间隔到了，策略仍可能保留原布局。短测可把两项都设为 200，以更高的尝试频率换取更早的反馈。
+- `--eplb-config.policy` 在支持 STAIR 的 Ascend 实现上默认为 `stair`，可显式选 `default` 做策略对照。权重迁移只支持异步方式。`--eplb-config.communicator` 留空时，各 EPLB rank 都有同类 HIXL 绑定才选 HIXL，否则整组用 Gloo 经 CPU 暂存。
+
+混部先按默认 `all` 收集热度。用 STAIR 且要单看纯 Decode 批次时，可加 `--additional-config '{"eplb_config":{"load_collection_phase":"decode"}}'`。有 Prefill 的混合批次归到 Prefill。各 rank 可以在同一步有不同的采样决定，但它们照常前向并推进窗口。汇总时先跨 rank 归约每步的采样标记，保留至少一处有样本的步，当前 rank 缺的样本在对齐的汇总数组中补零。P/D 分开部署时，按各实例的流量校验窗口。[MRv2 阶段过滤](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/expert_parallelism_load_balancer.html#feature-usage) · [跨 rank 对齐窗口](https://github.com/vllm-project/vllm-ascend/blob/c09d3e20/vllm_ascend/distributed/eplb/eplb_state.py#L340-L422)
+
+跨节点部署时，可以用 `additional_config.eplb_config.stair_config` 限制权重搬移。例如 `cross_node_transfer_limit: 0` 禁止 STAIR 跨节点搬权重，前向 Dispatch 仍按专家位置通信。采样窗口、重排间隔和冗余槽数通过上游参数 `--eplb-config` 设置。[STAIR 迁移预算](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/expert_parallelism_load_balancer.html#tuning-suggestions)
+
+上机前要核对安装包对应的支持表和启动配置。EPLB 需要 MoE 量化实现提供完整的可迁移权重视图，MRv2 EPLB 也与权重 offload、权重预取和 elastic EP 互斥。[Ascend 支持矩阵与限制](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/expert_parallelism_load_balancer.html#constraints-and-limitations)
+
+## 冗余副本的成本与服务收益
+
+冗余首先占内存。假设 L 个 MoE 层规格一致，每层有 E 个逻辑专家；每个完整专家连同随专家搬移的参数占 B 字节。整个 EP 组每层加 R 个冗余专家槽，均摊到 G 个 rank：
+
+```text
+每 rank 额外持久专家存储 ≈ L × B × R / G
+每 rank 总专家存储     ≈ L × B × (E + R) / G
+```
+
+第一行计算冗余副本的新增开销，第二行计算专家存储总量。还要算中间缓冲、负载统计和权重迁移流量。固定设备内存下，增加专家副本可能挤占 KV 空间，使 DPLB 观察到更高的 KV 使用率，甚至影响新请求能否开始执行。因此，请求分发和专家副本放置会相互影响。
+
+任务数一样，也可能因为跨节点消息、专家 GEMM 形状或设备差异而耗时不同；迁移又可能引入额外通信。要检查的是最长依赖链是否缩短，以及 QPS、TTFT、ITL 和 TPOT 是否按目标负载改善。任务计数更均匀，还不足以证明服务性能已经改善。
+
+## DPLB 与 EPLB 的实测方法
+
+先固定模型、输入输出分布、并行拓扑、路由策略、专家槽位预算和缓存条件。DPLB 比较还要保留到达节奏；EPLB 比较要在相同层、相近负载窗口看任务分布。多 rank 的 Trace 需要按同一次迭代与通信操作对齐，跨机器时还要核对时钟基准。
+
+| 采集对象 | 至少保留什么 | 能回答的问题 |
+| --- | --- | --- |
+| 请求入口与各 DP engine | 选择时的 waiting/running/KV、在途估计、目标 rank、请求阶段与长度 | 路由依据是否过期，是否把轻请求与重请求混作同一工作量 |
+| 同一 MoE 层 | 逻辑/物理专家任务数、每 rank 放置、实际输入行数与 padding | 热点来自逻辑选择，还是副本分配与放置 |
+| 所有 EP rank 的计算/通信流 | dispatch、专家计算、combine、相关 event 的起止及关联关系 | 延迟最早出现在哪一步：前置工作、专家计算，还是发送任务与返回结果 |
+| 重平衡控制路径 | 计划生成、权重搬移、就绪、映射生效、旧缓冲释放 | 新映射是否晚于权重就绪，迁移是否占了关键链路 |
+| 客户端 | QPS、TTFT、逐次接收时间、输出 token 数 | 各 rank 负载变化后，吞吐和客户端时延是否改善 |
+
+先从 MRv2 启动日志确认实际选中的权重通信后端，再用 `Ascend async EPLB cycle committed` 找到已提交的周期。布局未变的周期也可能打印这条日志。用 STAIR 摘要里的变更层数、跨 rank 和跨节点的迁移计数，或前后专家表，确认实际发生了重排。摘要中的最大 rank 负载与平均负载之比按窗口估计，提交后还要核对同层专家计数和模型输出。短测可临时开 `--eplb-config.log_balancedness true` 查看每一步的负载均衡程度，这项统计有额外通信开销。[MRv2 日志与指标](https://docs.vllm.ai/projects/ascend/en/latest/developer_guide/Design_Documents/model_runner_v2_eplb.html#extension-and-debugging-anchors) · [提交日志分支](https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/patch/platform/patch_eplb.py) · [Ascend 日志开关](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/expert_parallelism_load_balancer.html#critical-considerations)
+
+要单看重排效果，可先用 `R=0` 比较同一输入下初始放置与提交后的放置。检查最忙 rank 的任务数及最后完成的通信操作，并把搬移期间与重排后的稳态分开统计。若再加入冗余，保持 EPLB 开启并固定冗余预算，再比较初始布局与重排后的布局。Ascend 的 `enable_force_eplb` 会用合成路由替换模型 Router 的选择，官方把它用于测理想均衡的性能上限，模型输出失去准确性验证意义。[强制均衡的使用边界](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/expert_parallelism_load_balancer.html#performance-ceiling-analysis-enable_force_eplb)
+
+Ascend 服务 profiling 可以导出设备时间线和算子明细，再结合请求日志、专家计数与映射变化做关联。先定位同一层、同一批数据，再解释“谁在等谁”；某张截图缺少 rank、配置或操作关联时，只能支撑它实际记录到的现象。[服务 profiling 指南](https://docs.vllm.ai/projects/ascend/en/latest/developer_guide/performance_and_debug/service_profiling_guide.html)
+
+从入口分发追到客户端接收时，按同一请求关联层内专家执行和状态交接。[Host/Device 等待](execution.md) · [客户端输出时间线](speculation.md)
+
+专家放置确定了 Dispatch 的目标。输入到达专家后，Combine 还要把结果归还给原 token 所在的 rank。[EP 通信与计算重叠](ep-communication.md)

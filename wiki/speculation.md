@@ -1,0 +1,354 @@
+# 投机解码：一轮验证怎样改写下一轮输入
+
+普通 Decode 一轮通常只输入一个 Token 来预测下一个。要是一轮就能确认多个，模型怎样知道前面猜的几个 Token 可以连着用？投机解码在提议阶段（Draft）先猜接下来的几个 Token，目标模型（Target）再用一次前向验证这组候选。客户端可以收到验证和采样之后确认的一组输出。
+
+假设请求 R 这一轮猜了三个，前两个猜中，第三个被拒绝。换掉第三个之后，下一轮从哪里接着算？跟着 R 数一遍本轮确认的输出，再数哪些位置的目标 KV 还能读。等这些 Token 成组到达客户端时，可以再数一次实际等了几个间隔。
+
+播放器和流程图使用教学算例。设备截图与 SSE 实验的采集条件随各自结果说明。
+
+<!-- DETAILS: 算例条件与 Runner 源码 -->
+
+本章沿 ModelRunnerV2 的单链投机路径说明，固定普通文本生成、PP=1，关闭 PCP、模型自定义采样器和提前停止。Ascend 入口为 `worker/v2/model_runner.py`。共享状态与采样链位于上游 `vllm/v1/worker/gpu/`，路径中的 `v1` 是引擎目录名。[Ascend Runner](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L139-L147) · [ModelRunnerV2 采样链](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L1997-L2181)
+
+<!-- /DETAILS -->
+
+## 验证前的 Target KV 与 Draft 候选
+
+采样只选出 Token 的词表 ID；把它送入 Target 前向后，才会得到它自己的 KV。因此，最后一个已确认输出的 Token 可能还没有对应的 KV。
+
+以请求 R 为例。Target 的 KV 已覆盖位置 0～7，上次采样得到的位置 8 的 Token 记为 `t0@8`。t0 已确认，但还没有自己的 Target KV。Draft 从 t0 开始，依次提出 d1、d2、d3。位置编号只用来展示候选关系，不代表实际 Prompt 通常只有八个 Token。
+
+<!-- SPEC_PLAYER -->
+
+先在起点比较“已确认输出”与“已有 Target KV”。再跟着播放器看 Draft 提议三个候选、Target 怎样一次计算四行，以及接受前两个候选后为何提交三个输出。到最后一步，可以展开下一轮的 metadata，核对 `x@11` 怎样接上。
+
+<!-- COLLAPSIBLE_FIGURE: 一图回看完整过程 · 下载可编辑 SVG -->
+![K=3、a=2：Draft 从已确认的 t0 开始提议，Target 一次验证四行。t0 在本轮才有自己的 KV，x 留到下一轮输入](assets/speculative-cycle.svg)
+
+### 工作坊中的 Ascend 设备时间线
+
+工作坊中的 `draft-model-graph-mode-fixed.png` 展示了真实 Ascend 设备时间线：左侧可读到 Stream 371、372 等标签，各行分别显示同一时间段内的设备事件。上方播放器可切换完整泳道，把 Host 准备、Draft 提议、Target 验证分别画出来，便于追踪依赖；角色行不代表三个独立设备，也未使用截图中的 stream 编号。
+
+<!-- COLLAPSIBLE_FIGURE: 展开工作坊 profiling 原图 · 可放大查看 stream -->
+![工作坊原始设备时间线，可辨认stream标签与事件分布；截图未标注Draft/Target分界、候选数或接受数](assets/profile-draft-graph.webp)
+
+截图中的色块不能直接对应动画中的 d1、d2、d3。要从实际采集还原同一轮，需要同时记录请求与轮号、Draft／Target 的执行范围，以及接受结果。这里的 K=3、a=2 是教学条件；原图用来展示真实时间线的形态，不据它计算加速比。[素材来源与校验信息](assets/profile-sources.json)
+
+## Target 算了四行，第三个候选由哪一行判定？
+
+假如关掉投机，Target 读入 `d2@10` 后，要回答的是「位置 11 放哪个 Token？」开启投机后，Draft 已经猜了 `d3@11`，Runner 把它和前面的 Token 一起送进 Target。位置 11 的分数仍然由读到位置 10 的那一行给出。
+
+```text
+query tokens：    [t0, d1, d2, d3]
+positions：       [ 8,  9, 10, 11]
+query_start_loc： [0, 4]      # 本例只有一条请求
+临时序列长度：   12          # 8 个历史位置 + 4 行 query
+```
+
+t0 是已经确认、还待输入 Target 的 Token，也叫 anchor。进入本轮时，Target 已有位置 0～7 的 KV，Draft 提供的是候选 Token ID。Target 的每层用自己的 QKV 投影一次算出四行的新 Q、K、V。以 Ascend 的普通因果分页 Attention 为例，后端先按 `slot_mapping` 把本层新 K/V 写入位置 8～11，再调用 Attention。本层现在可以用到 8 个历史位置和 4 个刚写入的位置。[写入 KV](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/attention_v1.py#L1226-L1240) · [写完再调用 Attention](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/attention_v1.py#L1356-L1379)
+
+看图中 `d2@10` 那一行。位置 11 的 d3 已有本层 KV，但因果掩码让它在 d2 这一行中的注意力权重为 0。d2 行能用到位置 0～10，d3 行才可以用到位置 11。矩阵表示每行在算子里的可见范围。[Attention 的掩码、页表和长度参数](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/attention_v1.py#L1032-L1052)
+
+<!-- MOBILE_FIGURE: ![投机验证的纵向图](assets/speculative-verify-mobile.svg) -->
+![Target 逐层写入四行新 KV 并应用因果掩码。最后一层算完后，采样器接受前两个候选并拒绝 d3，位置 11 的 d3 KV 随之失效。](assets/speculative-verify.svg)
+
+前向得到四行隐藏状态后，LM Head 把每行投影成一组词表分数（logits）。标准贪心验证（`temperature=0`）取每个位置上 Target 分数最高的 Token，再比较它和 Draft 候选的词表 ID。t0 行为位置 9 选 d1，匹配。d1 行为位置 10 选 d2，也匹配。到了位置 11，假设经过采样参数处理后，d2 行给 d3 的分数是 2.1，给 x 的分数是 3.4，且 x 在整个词表中得分最高。采样器比较 `x` 和 `d3` 的 ID，发现不一致，直接把 `x@11` 写进输出缓冲。**因果掩码约束每行读哪些 KV，贪心采样器按 ID 是否匹配决定接受或拒绝。** [词表投影与采样分派](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L1512-L1564) · [首个不匹配处写入 Target 第一名](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py#L542-L595)
+
+一路比较得到的本轮输出是 `[d1,d2,x]`。前向也计算了 `d3@11` 那一行，它为位置 12 打分，所用前缀以 d3 结尾。实际保留下来的前缀以 x 结尾，位置 12 要等输入 `x@11` 后重新打分。
+
+设 `K` 为这一轮实际验证的候选数，`a` 为从第一个候选开始连续接受的个数。同一轮始终有 `0 ≤ a ≤ K`。一轮只验证一个候选时，`a` 只能是 0 或 1。
+
+单链流程在未触发 EOS 或长度上限时提交 `a+1` 个输出。本例四行来自一个 anchor 加三个候选，其他投机方案的输入布局要对照各自的后端。
+
+<a id="spec-bonus-token"></a>
+
+### 三个候选全接受时，bonus Token 从哪一行来？
+
+仍用 `[t0,d1,d2,d3]` 做一次 Target 前向。假设这次 d2 行也选中 d3，三个候选都接受，实际前缀就以 `d3@11` 结尾。第四行恰好已经算出了这个前缀下位置 12 的分数。Draft 这轮只猜到位置 11，采样器直接用第四行的 Target 分数选出 `b@12`，这就是 **bonus Token**。[V2 从最后一行采样 bonus Token](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py#L777-L810)
+
+这一轮连续接受了 3 个候选，提交 `[d1,d2,d3,b]`，共 4 个新 Token。Target 本轮最后一个输入是 `d3@11`，因此四行新 KV 都保留，有效范围是位置 0～11，长度为 12。`b@12` 刚被选出来，要等下一轮把它送进 Target 才会有自己的 KV。
+
+### 随机拒绝与校正采样
+
+经典拒绝采样在已接受前缀上比较候选 d 的两个概率。设 Draft 实际提议分布为 `q`，Target 经采样参数处理后的分布为 `p`。对从 q 抽到的 d，以 `min(1,p(d)/q(d))` 的概率接受。首次拒绝时，采样器将该位置的 `max(p−q,0)` 归一化，按得到的分布抽取一个校正 Token。本轮只提交此前接受的候选和这个校正 Token。[经典算法与分布推导](https://proceedings.mlr.press/v202/leviathan23a.html)
+
+仍看请求 R 的位置 11，这次改用随机采样。设 d1、d2 已接受，d2 行预测位置 11。词表简化为 `[d3,x,y]`，该位置 `q=[3/4,1/4,0]`、`p=[1/2,1/3,1/6]`。若 Draft 抽到 d3，接受概率为 `(1/2)/(3/4)=2/3`。均匀随机数取 0.8 时拒绝。剩余权重 `[0,1/12,1/6]` 归一化为 `[0,1/3,2/3]`。如果校正抽到 x，输出仍是 `[d1,d2,x]`。在同一已接受前缀上重复这一步时，x 的输出概率由直接接受的 `1/4` 和拒绝后的 `1/4×1/3` 组成，合计 `1/3`，与 Target 一致。
+
+## 提交三个输出后，下一轮不能从长度 12 接着算
+
+接受结果决定哪些 KV 仍可使用。a=2 时，本轮虽计算了 t0、d1、d2、d3，正确历史只保留前三者的 KV：
+
+```text
+有效目标 KV：  位置 0 … 10，长度 11
+无效候选尾部：d3@11
+新提交输出：  d1@9、d2@10、x@11，共 3 个
+下一轮 anchor：x@11，尚无自己的目标 KV
+```
+
+位置 11 原先存的是 d3 的 KV。换成 x 后，这一格的 KV 暂时无效。x 是用 d2 那一行的分数采样出来的，下一轮还要把 x 当输入，才会算出它自己在位置 11 的 KV。若直接沿临时长度 12 继续，位置会偏一，还可能读到错误候选的历史。
+
+| 接受候选数 a | 本轮新输出 | 有效目标 KV 长度 | 无效候选位置 | 下一轮 anchor |
+| --- | --- | --- | --- | --- |
+| 0 | x | 9 | 9、10、11 | x@9，无目标 KV |
+| 2 | d1、d2、x | 11 | 11 | x@11，无目标 KV |
+| 3 | d1、d2、d3、b | 12 | 无 | bonus b@12，无目标 KV |
+
+有效长度是 `8+1+a`，其中 1 是 t0；无效尾部是 `3−a`。表中各例的有效长度加无效尾部长度都为 12。回退先改逻辑有效范围和访问关系，不要求逐字节清零，也不意味着立刻归还一整块。为候选预留的 lookahead 空间只是容量条件，不能计入已确认输出。[KV 块与缓存管理](https://docs.vllm.ai/en/latest/design/prefix_caching/)
+
+**试一试。** 在播放器的「Target 验证」停一下。先算客户端会收到哪些 Token、有效 KV 到哪个位置，再跳到「提交与回退」核对。
+
+<!-- DETAILS: 核对答案 -->
+
+客户端收到 `[d1,d2,x]`。Target 保留 t0、d1、d2 的 KV，连同原前缀覆盖位置 0～10，共 11 个位置。d3 在位置 11 的 KV 已失效，`x@11` 要到下一轮 Target 前向才有自己的 KV。
+
+<!-- /DETAILS -->
+
+## 采样结果与有效计数怎样决定下一轮输入？
+
+采样器返回 Token 时，还要说明其中多少个有效。R 的有效结果是 `[d1,d2,x]`，所以 `num_sampled=3`。输出回收只读取这三个 Token；预留缓冲后面的内容不能算成输出，也不能靠统计非负 Token ID 来猜有效数。
+
+状态更新还要区分输入和输出：本轮三个输出是 d1、d2、x，新增有效 KV 却来自 t0、d1、d2。前者交给客户端，后者决定下一轮从位置 11 接续。下面的源码计数正是为了同时保留这两个边界。
+
+<!-- DETAILS: V2 怎样选择 logits、统计有效数并更新请求状态 -->
+
+先看这几个数由谁产生。Ascend ModelRunnerV2 按每请求实际候选数加一得到 logits 行数。R 有三个候选，因此 `cu_num_logits=[0,4]`；`combine_sampled_and_draft_tokens()` 从该请求 query 的尾部选出四行，`logits_indices=[0,1,2,3]`。`sample()` 取这些末层隐藏状态做词表投影，再把 logits、`InputBatch` 与 proposer 提供的可选 `draft_logits` 交给 `RejectionSampler`。[构造 logits 边界](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L955-L982) · [选择行](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/input_batch.py#L397-L493) · [输出头与采样分派](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L1512-L1564)
+
+采样器从 `input_ids[logits_indices]` 得到 `[t0,d1,d2,d3]`。第三次比较时，`logit_idx=2` 对应 d2 行的分数，`draft_sampled[logit_idx + 1]` 取下一行的输入 d3。贪心分支在两者不匹配时把 Target 选出的 x 写入 R 的第 3 个输出槽，停止验证该请求的候选。[读取候选 ID](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py#L287-L312) · [对齐评分行与候选](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py#L542-L595)
+
+标准拒绝采样按各请求的 `cu_num_logits` 边界验证，返回采样缓冲和 `num_sampled`。本例的 `num_sampled=3` 包含接受的 d1、d2 和在拒绝位置采样的 x。如果候选全部接受，最后额外采样的 bonus Token 也计入有效输出。V2 的缓冲按最大候选数预留，范围外元素不能读取；这条实现并不承诺用 `-1` 填满无效尾部。因此有效数来自采样器，不能靠统计缓冲中非负 ID 重新猜测。[验证与计数](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py#L288-L329) · [分配输出与插入末 Token](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py#L1175-L1283)
+
+`get_num_sampled_and_rejected()` 再得到 `num_rejected = num_logits − num_sampled`。本例是 `4−3=1`。`postprocess_sampled()` 随后调用设备端 `post_update()`，在请求状态数组中保存 R 的最后一个有效采样 Token，并推进有效计算进度：
+
+```text
+num_sampled = 3                   # d1、d2、x
+num_rejected = 4 − 3 = 1
+last_sampled_tokens[R] = sampled_tokens[R, 2] = x
+num_computed_tokens[R] = 8 + (4 − 1) = 11
+```
+
+输出侧的三个 Token 是 d1、d2、x，建立有效 KV 的三个输入却是 t0、d1、d2。`post_update()` 使用 `query_len − num_rejected` 更新进度；没有候选的普通 Decode 是 `1−0`，未完成的 Prefill 则把有效输出数和拒绝数都设为 0，计算进度仍按本轮处理的 query 行数增加。[有效数与拒绝数](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/input_batch.py#L497-L549) · [持久状态更新](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/input_batch.py#L551-L650)
+
+更新完成后，Target 已保存下一轮所需的起点和 Token。随后 `speculator.propose()` 接收本轮输入、隐藏状态、有效数、拒绝数和更新后的 `last_sampled_tokens`，生成下一组候选。EAGLE、MTP、DFlash 等 proposer 的输入布局各不相同，每个输入准备内核只处理对应的草稿路径，不能代表 Target 准备全部 metadata 的过程。[更新后再提议](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L2110-L2168) · [Ascend proposer 选择](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/spec_decode/__init__.py#L32-L106)
+
+多请求时仍要区分两种边界。若两条 Decode 请求分别有 3、1 个候选，query 边界与 logits 边界恰好都是 `[0,4,6]`；如果批次里再加入一条尚未完成 Prefill 的请求，本轮为它处理三行输入，那么 query 会增加三行，logits 只增加一行，二者便不同。`query_start_loc` 按前向行计，`cu_num_logits` 按送入词表投影的行计，不能因为一个纯 Decode 算例中相等就互换。
+
+<!-- /DETAILS -->
+
+## 拒绝候选后，Target、MTP 和 DSpark 各自读哪几行？
+
+<a id="spec-async-metadata"></a>
+
+### 拒绝 d3 后，Host 和 Device 怎样接下一轮？
+
+两轮都按三个候选、四行 Query 来算，先关掉自适应验证。Host Scheduler 派出本轮四行时先把 R 的计算进度记为 `8+4=12`。异步调度可以在本轮结果回收前继续排批，Host 会暂时从这个上界出发。若下一轮仍计划四行，容量上界就是 `12+4=16`。批次有几条请求、每条安排几行，以及按上界要预留多少 KV，都是 Host 能提前决定的工作。Runner 也可以用已经知道的批次形状匹配图档位。[调度时推进 Host 进度](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/core/sched/scheduler.py#L1520-L1542) · [异步调度怎样记住待回收输出](https://github.com/vllm-project/vllm/blob/0772d298/vllm/v1/core/sched/async_scheduler.py#L18-L52) · [图档位的匹配条件](graph-mode.html#graph-mode-5)
+
+Device 完成本轮验证后，`post_update()` 从四行里扣掉一个被拒绝的位置，写入精确进度 `8+4−1=11`，并保存最后确认的 Token x。Draft 接着提议 e1、e2、e3。下一轮 `prepare_pos_seq_lens()` 读取设备上的 11，从 `x@11` 开始写四行的位置和长度。这里的 Query 边界仍是 `[0,4]`，精确的 `seq_lens` 是 11 个历史位置加 4 行新输入。[设备修正进度与最后采样 Token](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/input_batch.py#L567-L609) · [按精确进度生成位置与长度](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/input_batch.py#L339-L394)
+
+```text
+query tokens    = [x,e1,e2,e3]
+positions       = [11,12,13,14]
+query_start_loc = [0,4]
+seq_lens        = [15]     # 11 个历史位置 + 4 行本轮 Query
+```
+
+<!-- MOBILE_FIGURE: ![投机解码异步跨轮的纵向图](assets/speculative-async-metadata-mobile.svg) -->
+![左边的箭头把 Token ID 和有效输出数交给 Host 回收。右边的箭头把 x 和精确进度 11 留在 Device，供下一轮准备四行输入。下方对照普通 FIA 的进度回读和设备 tiling 的长度来源。](assets/speculative-async-metadata.svg)
+
+<a id="spec-output-d2h"></a>
+
+**Host 已经能排四行，为什么还要等输出 D2H？** 排批和预留 KV 块可以先按上界做。左边这条箭头带回的是采样缓冲里的 Token ID 和有效个数 `num_sampled=3`。引擎读到 `[d1,d2,x]` 才能把实际输出交给上层，并让 Scheduler 检查结束条件、修正占位和进度。本例的三个输出里有两个被接受的候选，Scheduler 因此从预记的进度扣掉 `3−2=1`。这是用输出结果修账。图下方普通 FIA 拷回的 `num_computed_tokens=11` 是另一份数据。[输出回收](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/async_utils.py#L137-L178) · [Scheduler 消费结果后修正](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/core/sched/scheduler.py#L1977-L1995) · [逐个追加输出并检查停止](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/core/sched/scheduler.py#L2347-L2364)
+
+**采样先完成，输出复制和设备状态更新随后可以重叠。** Runner 在提交采样后创建 `AsyncOutput`。输出复制流用 `wait_stream(main_stream)` 等到采样缓冲写好，再做异步 D2H，记录完成事件 `copy_event`。主流随后提交 `post_update()`，把 x 和 11 写到设备请求状态，再启动 Draft。右边的箭头沿着这份设备状态走，下一轮输入依赖 x、精确进度和已排好的四行。完成输出复制的 `copy_event` 由 Host 的 `get_output()` 等待。复制已经完成时，到这里就能直接读结果。图画的是这些先后依赖，实际能重叠多久要看 Trace。[复制流的等待和 Host 的等待](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/async_utils.py#L137-L178) · [发起复制后提交状态更新](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L2081-L2121) · [Draft 消费设备状态](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L2142-L2158)
+
+**什么时候会影响下一批的提交？** 异步批队列还有余量、请求也能继续排批时，`EngineCore.step_with_batch_queue()` 可以先提交后续批次，把回收结果留到稍后。队列填满或当前无法再排时，引擎会取最早批次的结果。以单进程执行器为例，这里的 `future.result()` 会进入 `get_output()`。如果复制还没完成，Host 会在这里等。已经提交的设备工作仍可继续，只有后续提交没能跟上并且设备跑完了队列里的工作，才可能出现流水空档。有些工作本身就需要实际输出，例如结构化输出要用上一轮的 Token 更新语法约束，才能提交被推迟的采样。[批队列的提交、回收和延后采样](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/engine/core.py#L630-L742) · [单进程执行器取结果](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/executor/uniproc_executor.py#L32-L48)
+
+**普通 FIA 为什么要等一次长度 D2H？** 这条 Ascend V2 路径用 CPU 上的精确列表 `actual_seq_lengths_kv=[15]` 调用 Attention。上一轮 `postprocess_sampled()` 更新设备状态后，进度复制流先等主流写好，再异步把 `num_computed_tokens=11` 拷到 CPU，记录 `num_computed_tokens_event`。下一轮 Runner 在输入准备的前段调用 `_update_seq_lens_cpu()`。它先对该事件调用 `synchronize()`，随后用读到的 11 加上计划的 4 行，生成 CPU 长度 15。复制可以提前发出。如果 Runner 走到这里时复制还没结束，后续的位置准备内核和前向就得等 Host 继续提交。是否启用这次复制由执行路径决定，整轮全接受时也可能照做。[进度复制与事件等待](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L1425-L1472) · [输入准备前段的调用位置](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L922-L930) · [FIA 的长度参数](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/attention_v1.py#L1032-L1052)
+
+**精确长度可以留在 Device 吗？** 支持设备 tiling 的路径可以直接用设备上的 `seq_lens=[15]` 生成 Attention 的分块执行计划。Attention 等本轮计划写好再消费。Target、Draft 等相关路径都能满足 Runner 的跳过条件时，进度 D2H 及其 Host 等待可以省掉。Host 仍然用之前的排批 metadata 管理请求和资源。以 FA3 为例，builder 会用 CPU query 边界确定活跃请求，然后把设备长度张量交给计划算子。[可跳过进度回读的条件](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L1348-L1396) · [FA3 的长度与计划输入](https://github.com/vllm-project/vllm-ascend/blob/913f9d79f/vllm_ascend/attention/flash_attention_v3.py#L210-L272) · [图回放怎样接上这份计划](graph-mode.html#graph-metadata-tiling)
+
+<a id="spec-async-timeline"></a>
+
+### 按源码看采样、两条复制流和 tiling 的时序
+
+沿请求 R 从本轮采样看到下一轮 Attention。图上半部分按泳道读，箭头连的是数据依赖，间距不表示耗时。前一条 `wait_stream()` 排在采样提交之后，输出复制流等采样结果。后一条排在 `post_update()` 之后，进度复制流等修正后的 11，仅在需要这份 Host 镜像的路径使用。两个 `record()` 都排在各自的复制之后，`synchronize()` 则在 Host 真正消费该结果时调用。主流从采样接到状态更新和 Draft，图中保留这条独立于输出回收的设备依赖。[V2 采样后的提交顺序](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L2081-L2158) · [输出复制流与回收事件](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/async_utils.py#L137-L178) · [进度复制流与长度消费事件](https://github.com/vllm-project/vllm-ascend/blob/913f9d79f/vllm_ascend/worker/v2/model_runner.py#L1503-L1550)
+
+<!-- MOBILE_FIGURE: ![投机验证后四类 Attention 路径的纵向时序图](assets/speculative-async-timeline-mobile.svg) -->
+![异步投机验证后，输出复制流和可选的进度复制流各有自己的生产者、事件和消费者。下一轮对照普通 FIA、FA3、FlashMLA 和启用图内 metadata 任务的 DSA。](assets/speculative-async-timeline.svg)
+
+下一轮的四行就绪后，`prepare_attn()` 用位置和块表生成 `slot_mapping`。沿用播放器里的每页 4 个位置、页表 `[7,2,9,10]`，位置 11 在逻辑页 2 的页内偏移 3，对应物理页 9 的写槽 `9×4+3=39`。四行的写槽依次是 `[39,40,41,42]`。图下半部分对照四种后端怎样接着准备 Attention。实际输入宽度、写槽和计划以各自调用为准。[输入准备、取块表和写槽](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L1472-L1491)
+
+- **普通 FIA。** Host Runner 在输入准备前段等进度事件，将 11 加上本轮四行得到 CPU 长度列表 `[15]`。随后提交设备位置准备，用这个列表调用 FIA。这里的等待会挡住后续设备工作的提交。[输入准备中的等待位置](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L922-L930) · [CPU 长度的生成](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L1451-L1472) · [FIA 的参数](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/attention_v1.py#L1032-L1052)
+- **FA3。** 设备输入准备写好精确长度和 Query 边界。Builder 在图外调用 `get_scheduler_metadata()`，把设备张量交给 AICPU 生成计划。当轮匹配可回放的档位时，计划写回图读取的固定缓冲，图里的 Attention 才消费这一轮的内容。该路径用设备上的精确长度生成计划，整轮能否跳过进度复制仍由 Runner 检查。[在图外生成计划并写回](https://github.com/vllm-project/vllm-ascend/blob/913f9d79f/vllm_ascend/attention/flash_attention_v3.py#L224-L289) · [Attention 读取计划缓冲](https://github.com/vllm-project/vllm-ascend/blob/913f9d79f/vllm_ascend/attention/flash_attention_v3.py#L449-L463) · [Runner 的跳过条件](https://github.com/vllm-project/vllm-ascend/blob/913f9d79f/vllm_ascend/worker/v2/model_runner.py#L1374-L1444)
+- **FlashMLA。** 以选中外部 FlashMLA 的 MLA Decode 为例，`refresh()` 用本次调用自己的设备长度和 Query 边界更新 `cache_lens`、`cu` 和 `used_q`，再执行 `flash.schedule.copy_(adapter.build_metadata(...))`。MLA Attention 读取更新后的 `flash.schedule`。同一模型的 Target 和 Draft 可能分别走不同后端，进度复制仍要按整条执行路径判断。[FlashMLA 刷新缓冲](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/flashmla.py#L417-L458) · [MLA 消费 schedule](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/mla_v1.py#L3007-L3024)
+- **接入 `TargetDeviceMetadata` 的 DSA。** 以启用该机制的 A5 DeepSeek V4.1 路径为例，FULL 图回放前刷新持久输入。图中主流记录输入就绪，metadata 侧流等该事件后生成计划，并按任务和组记录就绪事件。DSA Attention 在使用该组计划前由设备流等待。图尾还汇合其余生产任务，保护下一轮复用这些缓冲。这里等的是设备事件，图内的生产、消费与图尾汇合都随回放执行。[Runner 开启条件](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L568-L574) · [设备侧流的输入与分组事件](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/device_metadata.py#L109-L154) · [DSA 消费前等待](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/attention/dsa_v1.py#L3059-L3064) · [捕获图尾汇合与回放](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/device_metadata.py#L224-L252)
+
+下一轮的长度和写槽都变了。如果仍是同样的四行 Query，图里哪些工作可以原样回放，哪些参数要另行更新？[第五章沿同一个 R 对照两种回放输入](graph-mode.html#graph-mode-1)。
+
+<!-- DETAILS: 请求重新排序后，怎样找到原来的状态 -->
+
+V2 的 `RequestState` 用数组保存各请求的进度和采样结果。`idx_mapping` 记录本轮各请求对应的数组下标。例如 R、S、T 的状态保存在下标 7、3、9，本轮顺序 `[S,T,R]` 就对应 `[3,9,7]`。设备按下标 7 找到 R 的进度 11 与 x，无需沿用上一批的请求顺序。新请求初始化自己的数组位置，请求结束后该位置可被复用。这里的下标与 KV 页号、页内偏移无关。[请求状态的分配与释放](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/states.py#L28-L134)
+
+<!-- /DETAILS -->
+
+<!-- DETAILS: 候选数变化时，哪些字段要重新生成 -->
+
+已完成的那一轮用 `K=3`、`a=2` 算出拒绝数 `3−2=1`，确定有效 KV 长度为 11。如果下一轮只排入一个候选，即 `K_next=1`，它仍从位置 11 开始。此时输入为 `[x,e1]`，位置为 `[11,12]`，`query_start_loc=[0,2]`，临时序列长度为 `11+2=13`。下一轮最多接受 e1 这一个候选。
+
+| 字段或工作 | 使用哪一轮的信息 | K 改变后怎样处理 |
+| --- | --- | --- |
+| 拒绝数与有效 KV 起点 | 上一轮 K 和实际接受结果 | 沿用上一轮回退后的有效 KV 起点 |
+| query 边界、logits 累计边界、采样行 | 本轮实际候选列表 | 重新累加并构造索引 |
+| positions、seq_lens、slot_mapping | 已纠正起点和本轮 query | 按新行数生成位置与读写范围 |
+| 调度预算、lookahead 空间 | 本轮实际工作与预留要求 | 分别记录真实输入行数和预留容量 |
+
+`K_next=0` 时，下一轮只输入 x，计算一行普通 Decode。
+
+<!-- /DETAILS -->
+
+**试一试。** 从同一个 `x@11` 接续。一次用 `K_next=0`，另一次排进候选 `e1@12`，但 Target 在第一枚候选处拒绝它。假定两次都在位置 12 贪心采到 y。两次的输入行数、提交输出和下一轮起点各是多少？
+
+<!-- DETAILS: 核对两条路径的真实行数 -->
+
+普通 Decode 只算 `x@11` 一行。投机验证算 `x@11` 和 `e1@12` 两行，先临时写出 e1 的 KV，再把这一个候选位置判为无效。两次都用 x 行的 logits 选出 y，只提交一个新输出。有效 Target KV 到位置 11，共 12 个位置，下一轮仍从 `y@12` 输入。两次输出相同，但投机路径多做了一行验证。这里数的是前向输入行，设备实际执行容量还要看[图档位如何补齐](graph-mode.html#graph-mode-5)。
+
+<!-- /DETAILS -->
+
+### 一轮实际验证多少个候选？
+
+配置给出候选数的上限。proposer 实际生成多少个候选、其中有多少个进入本轮验证，要分别统计。V2 在采样后保存新草稿并交给 draft-token handler；下一轮输入准备从 `scheduled_spec_decode_tokens` 逐请求取实际候选数，再形成 query 和 logits 边界。不能把配置上限直接乘请求数，当成本轮已经验证的行数。[新候选的保存与交付](https://github.com/vllm-project/vllm/blob/ced6857a/vllm/v1/worker/gpu/model_runner.py#L2158-L2187) · [本轮实际列表](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L955-L982)
+
+Ascend ModelRunnerV2 的 adaptive verification 还可以重新分配候选，并将参与验证的 query 行紧凑排列：`compact_batch()` 处理计划边界，`reallocate_drafts()` 给出实际设备边界与候选总数。普通 FIA 分支随后把重排后的 query 边界及精确 seq_lens 读回 Host；不能把它概括成完全没有回读的 Device 准备。构建 metadata 和采样索引时，必须使用该路径真正参与验证的边界。[V2 自适应验证与 Host 读取](https://github.com/vllm-project/vllm-ascend/blob/f9c8e0bd/vllm_ascend/worker/v2/model_runner.py#L984-L1072)
+
+这些是真实输入行。K 变小时，设备执行容量还取决于图档位及后端跳过补齐行的方式。[从真实 Query 到捕获档位](graph-mode.html#graph-mode-5)
+
+### MTP 怎样从最后一条有效验证行接着提议？
+
+上面算的是验证模型（Target）下一轮要读哪些位置。回到生成候选的那一刻：R 刚接受 d1、d2，拒绝 d3，已知下一个 token 是 x。MTP 要用哪一行来预测 x 后面的 e1？下面取普通 MTP、MLA 的 FIA 后端，单请求、无填充，关闭图回放、上下文并行与自适应验证。R 正在 Decode，代码中的 draft prefill 指草稿模型为这轮提议做的第一次前向。[普通 MTP 的选择与实现](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/__init__.py#L86-L101) · [Ascend 与上游共享的草稿循环](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/mtp/speculator.py#L17-L29)
+
+![MTP 首步接收四行，拒绝尾行后从行号 2 预测 e1；后续草稿前向只处理一行。](assets/mtp-draft-rows.svg)
+
+Runner 在更新请求状态后，将 Target 的 hidden states、原批次、`num_sampled=3`、`num_rejected=1` 和最后一次采出的 x 交给 proposer。草稿输入仍占四行，以便沿用 Target 的 query 边界 `[0,4]`。输入准备内核计算有效行数 `4−1=3`，将有效输入左移一格，再在末尾填 x。前三行对应 `(H8,d1)、(H9,d2)、(H10,x)`，这里 H10 就是 Target 输入 d2@10 时算出的隐藏状态。行号从 0 数，第四行仍占一个位置，采样跳过它。于是 `last_token_indices=[2]`。草稿模型执行后，用其第 2 行的输出采出 e1。它用的是位置 10 的 Target 状态和位置 11 的 x，预测位置 12 的 token。[请求更新与 proposer 入参](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/model_runner.py#L2352-L2385) · [移位与有效行](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/target_dependent_ar/speculator.py#L466-L505) · [选行采第一候选](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/target_dependent_ar/speculator.py#L350-L388)
+
+相同的行布局让首步有机会复用 Target 的 Attention metadata 和写槽。实际分支检查 `can_reuse_target_attn_metadata`。成立时直接沿用，不成立时拿 Target 已准备的块表和写槽，交给草稿 Attention 组自己的 builder。Ascend 的首步只把属于草稿层的 metadata 传给前向。若有 MLA 图填充，还会单独裁剪多出的 query 结束位置。本例没有填充行。[首步的复用与重建](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/speculator.py#L392-L425) · [过滤层与裁剪填充边界](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py#L311-L333) · [首步实际使用的层](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py#L495-L525)
+
+**提议 e2 时只用一行。** 草稿模型将上一行选出的隐藏状态与 e1 配对，把草稿位置从 10 推到 11，设备端 `seq_lens` 按 `12−1+1=12` 更新。这里的 12 分别有两种来历：式首的 12 是 Target 验证时的临时长度（8 个历史位置加 4 行），式末的 12 是草稿在单行步骤上的长度。循环按当前位置查页表、重新计算写槽，并用 `num_query_per_req=1` 构建 Attention metadata。e1 的语义位置比这次送给草稿模型的位置大一，是因为草稿采用“前一位置的状态配后一位置的 token”的输入方式。若还要 e3，草稿继续传递 e2 和本步的隐藏状态。e1、e2、e3 都要等下一轮 Target 验证。[后续步的输入与设备长度](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/target_dependent_ar/speculator.py#L596-L616) · [逐步构造写槽与单行 metadata](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/autoregressive/speculator.py#L225-L268) · [更新下一步的 token 和状态](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/target_dependent_ar/speculator.py#L653-L688)
+
+<!-- DETAILS: 顺着 MTP 的字段核对 Device 长度与 FIA 的 Host 长度 -->
+
+同一个草稿步里，还能在代码中看到另一个长度。按上述单请求算例，忽略最大长度截断，摘成三行计算：
+
+```text
+last_token_indices[0] = 4 − 1 − 1 = 2       # 首步从哪一行采 e1
+Device seq_lens[0]    = 12 − 1 + 1 = 12    # 后续第 1 步，已扣掉拒绝行
+FIA seq_lens_list[0]  = 12 + 1 = 13        # Target 的 Host 长度基数 + step
+```
+
+前两式按草稿输入准备内核推算。第三式来自 Ascend 的 `_calc_next_seq_lens_cpu()`，源码注明 Host 这条计算省略了本轮拒绝数。后续步构建 metadata 时调用 `_update_decode_attn_metadata()`，把 query 结束位置 [1] 和 KV 长度列表 [13] 写入 decode metadata。MLA/FIA 将这两个字段作为 `actual_seq_qlen` 和 `actual_seq_kvlen` 传入算子。这里可以追到公开的长度参数；内核内部如何分块仍需算子实现或设备记录来确认。[构建后续步时更新字段](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py#L570-L588) · [写入 query 和 KV 长度](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py#L677-L710) · [Host 计算式及其限制](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py#L803-L823) · [FIA 的长度参数](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/attention/mla_v1.py#L2918-L2931) · [eager 调用](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/attention/mla_v1.py#L2998-L3007)
+
+<!-- /DETAILS -->
+
+### 第 13 个槽会改变 e2 吗？
+
+沿本例的普通 causal MTP MLA/FIA，先核对实际分支。对应的投机 Decode 用 `TND_NTD`、`sparse_mode=3` 和 `decode_meta.attn_mask`。长度列表 `[13]` 和 query 结束位置 `[1]` 一起传给 `npu_fused_infer_attention_score_v2`。页表即使能寻到逻辑位置 12（从 0 数的第 13 个位置），它是否有非零权重，还要考虑算子怎么把长度与掩码结合。源码能追到算子实参，仍需查看设备输出。[设备分支和掩码](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/attention/mla_v1.py#L2814-L2846) · [算子参数与 eager 调用](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/attention/mla_v1.py#L2918-L2929) · [读取 V 投影之前的结果](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/attention/mla_v1.py#L3006-L3013)
+
+用一个能手算的探针。分配覆盖第 13 个位置的真实页，固定一行全零 Q、全零的 RoPE 输入与前 12 个位置的全零 latent。只把第 13 槽其中一个 latent 分量从 0 改成 13。Q 为零时，所有可见位置的分数相等。若只看前 12 槽，这个输出分量始终为 0。若第 13 槽也可见，它应从 0 变为 `13/13=1`。用同样的页、张量形状、精度和掩码分别测 `actual_seq_kvlen=[12]` 和 `[13]`，每个长度各跑两种第 13 槽值。记录 FIA 原始输出和该槽的物理地址，避免 V 投影或采样掩盖差异。若两个长度都不随第 13 槽变化，再用一个**已知可见**的槽做正对照，确认探针生效。该算例的 0 和 1 是参考值，目标 CANN 与实际 MTP 权重下的结果仍待验证。
+
+### DSpark 提三个候选，草稿和目标各算几行？
+
+沿用请求 R。上一轮验证结束后，Target 留下位置 0 到 10 的 KV，新采样的 x 在位置 11。现在让 DSpark 提三个候选，固定候选数，选择从 anchor 预测第一枚候选的草稿权重（`sample_from_anchor=True`）。先前验证中被拒绝的尾行要从有效上下文中扣掉。输入准备内核读取最后一个有效位置 10，用 10 + 1 作为草稿块的起点。第一行填入 x，后两行填模型约定的占位 token。[两种草稿布局](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py#L53-L70) · [Ascend 为 DSpark 接入输入准备内核](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py#L253-L274) · [扣除拒绝行、写入位置与输入 ID](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/ops/triton/spec_decode/prepare_dflash_inputs.py#L140-L205)
+
+![DSpark 草稿的三行分别预测 e1、e2、e3，下一轮 Target 用 x 加三个真实候选做四行验证。](assets/dspark-draft-rows.svg)
+
+草稿模型一次前向得到三行隐藏状态。随后，采样循环用 x 调整第一行 logits 并选出 e1，用 e1 调整第二行再选 e2，最后用 e2 得到 e3。x@11 这一行预测位置 12，第一个占位行（位置 12）预测位置 13，第二个占位行预测位置 14。若三枚都被调度，Target 再以 x、e1、e2、e3 为输入做四行验证。
+
+草稿 Attention 的长度 14 描述本次块前向能寻址的范围。该步结束时，Target 仍持有先前的 11 个有效位置，直到验证结果更新它的状态。图中的三行草稿也有适用条件：若权重配置从第一个占位位置开始采样（`sample_from_anchor=False`），草稿输入会变成 x 加三个占位，候选数仍为三。[采样行、预测位置与草稿长度](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/ops/triton/spec_decode/prepare_dflash_inputs.py#L221-L247) · [按前一枚 token 调整 logits](https://github.com/vllm-project/vllm/blob/ba15685a/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py#L242-L296) · [Target 读取实际调度的候选](https://github.com/vllm-project/vllm-ascend/blob/92b6354a/vllm_ascend/worker/v2/model_runner.py#L892-L936)
+
+这个草稿调用的长度 14 和下一轮 Target 的长度 15 各有消费者。长度是否回到 Host、哪个后端生成 tiling、两边怎样补齐并回放，接着看[图模式篇的 metadata 更新](graph-mode.html#graph-metadata-tiling)。[Target 与 Draft 的补齐案例](graph-mode.html#graph-padding-cases)对照了 Q/KV 记录数、专家掩码和 LM Head 容量三个实际故障。
+
+## 成组返回后，ITL 和 TPOT 各按什么计数？
+
+客户端在每次收到输出内容时记一个时间。一条消息可以一口气带来多个 Token。相邻内容消息隔了多久，这里记作 ITL。首个输出之后的等待按剩余输出 Token 平均分摊，这里记作 TPOT。
+
+假设客户端在 0 ms 发出一条请求，随后收到三次输出。最后的统计和结束消息不另算内容事件：
+
+| 客户端本地时间 | 本次新 Token 数 | 累计输出数 |
+| --- | --- | --- |
+| 100 ms | 1 | 1 |
+| 160 ms | 3 | 4 |
+| 220 ms | 3 | 7 |
+
+客户端在 100 ms 收到第一次输出，所以 TTFT 为 100 ms。后两次内容事件的间隔都是 60 ms，按事件计算的 ITL 均值就是 60 ms。TPOT 则把首内容事件之后的时间摊给后续输出：
+
+```text
+TPOT = (E2EL − TTFT) / (O − 1)
+     = (220 − 100) / (7 − 1) = 20 ms/Token
+```
+
+O 是输出 Token 总数。本例以末内容事件为 E2EL 的结束边界；实际工具若把尾部控制消息或结束处理计入 E2EL，就要按工具的真实边界计算。
+
+这个客户端并没有观察到“每个 Token 都隔 20 ms”。它观察到两次各 60 ms 的停顿，然后把总时间摊给 6 个后续输出。当前官方 benchmark 也分别按输出事件记录间隔、按请求计算 TPOT，同事件内多个 Token 不额外生成零间隔样本。[客户端计时与聚合口径](https://docs.vllm.ai/en/latest/benchmarking/cli/#understanding-the-latency-metrics)
+
+![多 Token 同一事件返回时，事件间隔与 TPOT 使用不同分母](assets/stream-metrics.svg)
+
+投机的一轮执行可产生多个输出 Token，发送端又可能合并事件，所以执行轮、输出事件和 Token 数需要分别统计。ITL 与 TPOT 的数值差异还取决于接受结果与发送行为。
+
+<!-- SPEC_STREAM -->
+
+## 逐 Token、成组返回与代理缓冲
+
+下面三个示例中，客户端都收到七个 Token。
+
+| 场景 | 客户端时间与每次 Token 数 | TPOT | 输出事件 ITL 均值 |
+| --- | --- | --- | --- |
+| 逐 Token | 100～280 ms，每 30 ms 一个 | 30 ms/Token | 30 ms |
+| 投机式成组 | 100、160、220 ms；1、3、3 个 | 20 ms/Token | 60 ms |
+| 代理缓冲 | 100、190、280 ms；1、3、3 个 | 30 ms/Token | 90 ms |
+
+第三行内部仍按第一行逐 Token 生成，只是代理攒批后发送。相同的 `[1,3,3]` 分组既可能来自验证结果，也可能来自缓冲；仅凭客户端块大小不能证明启用了投机。
+
+客户端只能记录整块的到达时间，无法知道块内相邻 Token 的生成间隔。如果用同一个到达时间给块内每个 Token 计时，就会人为产生零间隔。第一块含多个 Token 时也有这个问题。极端情况下，所有输出一块到达，按上式 TPOT 为 0、事件间隔样本为空；O≤1 时无法计算每个后续 Token 的平均耗时，应将 TPOT 标为未定义。
+
+汇总时还有权重问题：一条请求有 1 个 100 ms 间隔，另一条有 10 个 10 ms 间隔。逐请求 TPOT 均值是 55 ms，合并 11 个间隔的均值约 18.18 ms。先核对请求集与权重，再比较两个均值。
+
+为验证缓冲对指标的影响，实验在 Linux 回环接口上通过 socket 连接 HTTP/SSE 服务、独立缓冲代理和客户端。生成线程按设定的 30 ms 周期产生七个已知输出标签，各阶段都用同一进程的单调时钟记录时间。两轮实验交换了各场景的运行顺序，收到的内容和输出数一致。角色信息、usage 和 `[DONE]` 单独记录。[SSE 实操脚本与原始打点](https://github.com/Tflowers-0129/inference-wiki/tree/main/experiments)
+
+| 实测发送方式 | 两轮客户端内容事件间隔 | 两轮 TPOT / ms 每输出 |
+| --- | --- | --- |
+| 七次逐项发送 | 各 6 个间隔，范围 29.99～30.05 ms | 30.004、30.002 |
+| 代理缓冲 [1,3,3] | 分别 [89.967,90.035]、[89.977,90.048] ms | 30.000、30.004 |
+| 七项全部放一块 | 无相邻内容事件样本 | 两轮均为 0 |
+| 只有一个输出 | 无相邻内容事件样本 | 分母为 0，记录为未定义 |
+
+计算表中的 TPOT 时，都以客户端收到最后一条内容消息的时刻为终点。单块七项的结果为 0，仅说明首、末内容接收时刻相同，不能描述内部生成速度。本实验没有模型或投机执行，验证的是代理缓冲如何改变客户端的计时结果。30 ms 是生成线程设定的周期，实验另行记录了实际的生成、发送和接收时间。[实测结果](https://github.com/Tflowers-0129/inference-wiki/blob/main/experiments/results/sse-buffering.json)
+
+## 沿同一个输出定位客户端停顿
+
+如果客户端在 100 ms 收到第一条内容，隔了 60 ms 才收到第二条，先用同一请求号和输出序号，找出这条消息在服务端和代理上各走到了哪里。压测的平均值无法还原这个过程。
+
+1. 设备侧按 `request_id`、验证轮号记录提议和验证的起止时间。保留实际 query 行数、padding、接受数和提交数。
+2. 服务端每次交付输出时，用单调时钟记时间，同时保留输出序号、本次确认的 Token ID 数和累计数。
+3. 代理记录收到和转发各条消息的时间。客户端记录收到的时间。两侧都保留请求号与输出序号。
+
+客户端收到 SSE 后先分离完整消息，排除无内容的角色、usage 和结束消息，再用本地单调时钟记录各次内容到达的时间。统计输出 Token 总数 O 时，优先核对服务端的 usage 或最终 Token ID。把每段文本单独分词再求和，可能因分段位置不同而算错。若拿不到每事件 Token 数，就明确缺这一列，不能用 chunk 数代替。不同机器的时钟未经校准时，先比较各自内部间隔，不能直接相减当网络耗时。
+
+对照前面的构造时间线，客户端记录至少应包含：
+
+```text
+request=R  output=1  recv_ms=100  delta_tokens=1  total=1
+request=R  output=2  recv_ms=160  delta_tokens=3  total=4
+request=R  output=3  recv_ms=220  delta_tokens=3  total=7
+```
+
+其中 `recv_ms` 是客户端收到完整内容消息的本地时间，示例另外给出了每次收到的 Token 数。实际协议若只传文本，可以在服务端交付输出时统计 Token ID，再根据请求号和输出序号补齐每次的新增数和累计数。代理若合并了消息，需要保留原输出序号范围，否则一条客户端事件无法准确对应哪几次提交。最后核对总数为 7，再算两个间隔，避免把结束消息误算成第三个间隔。
+
+有了这些记录，就可以沿同一轮逐段排查。若目标验证区间本身增长，先对齐 query、padding、上下文及执行路径，检查设备端是否已经出现同样的延迟。即使接受的候选数 a 较大，提议或验证耗时增加也可能抵消收益。若验证已经结束、设备随后出现空档，则把下一次提交时间与 CPU 的计数等待、Metadata 准备、采样依赖对齐，检查下一次提交是否在等待设备到主机的复制完成。只看到 CPU 忙，不能证明它在关键路径上。
+
+若服务端已经按小间隔连续输出，而代理出口或客户端成组到达，可以根据代理收发时间和客户端到达时间，继续检查缓冲和传输。反过来，服务端从一开始就只在每次验证结束后交付一组，客户端的大间隔可能只是批次交付的直接表现。请求号和输出序号把这些证据连起来，才能避免把代理等待归咎于 Attention。
+
+比较普通与投机时固定模型、输入、输出约束、采样策略和负载。每轮的提议、验证及状态维护成本要按实际提交量摊销；不同阶段的重叠和请求排队也会影响端到端时延。接受率只是其中一个指标，仍要结合耗时和客户端接收结果判断。
+
+## 怎样核对设备进度与客户端接收？
+
+回到 R：本轮四行 query，确认三个新输出，有效目标 KV 从 8 到 11，下一轮仍要输入 x@11。如果日志把进度写成 12、把 x 标成已有 KV，或者下一轮的 `idx_mapping` 指向了另一条请求的状态数组位置，就要先查明请求状态或位置计算出错的原因，再比较性能。
+
+客户端记录则是 TTFT 100 ms、两个 60 ms 输出事件间隔、O=7、TPOT 20 ms/Token。它们可以同时正确。下一次看到“投机后 TPOT 变小，停顿却没变短”，可以分别核对服务端每次提交的 Token 数、消息发送时间和客户端接收时间，确定耗时缩短在哪一步。
