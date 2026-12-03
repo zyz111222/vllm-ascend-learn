@@ -1,0 +1,1003 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="vllm-ascend PR #22716（457adecbb）设计与源码走读：16 行子页 PA_BSND 零拷贝寻址、统一 C8/BF16 Staged Prefill、PCP Padding 切片与负占位符保护、双版本 Core 规划链单测及 8 卡 Ascend A5 实测。"><title>#22716 图解与代码走读｜HiSparse / PCP 设计笔记</title><style>
+:root{--bg:#f5f2e9;--paper:#fffef9;--ink:#173c40;--text:#304347;--muted:#687976;--accent:#236e77;--line:#cfd9d3;--warm:#a56b28;--wash:#e9eeea;--red:#9e332b;--soft-teal:#e3f0ef;--soft-warm:#f7ebd8;--soft-red:#fdf6f5}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.85 "Microsoft YaHei","PingFang SC",sans-serif}
+a{color:var(--accent);text-underline-offset:4px}
+a:hover{color:var(--warm)}
+button,summary,a{touch-action:manipulation}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--warm);outline-offset:3px}
+h1,h2,h3,h4{color:var(--ink);line-height:1.4}
+h1{font:700 clamp(30px,3.6vw,48px)/1.22 "SimSun","Songti SC",serif;letter-spacing:-0.8px;margin:18px 0}
+h2{font-size:25px;margin:0 0 14px}
+h3{font-size:19px;margin:26px 0 10px}
+h4{font-size:16px;margin:18px 0 8px}
+p{margin:0 0 15px}
+ul,ol{margin:0 0 16px;padding-left:22px}
+li{margin-bottom:6px}
+strong{color:var(--ink)}
+code,.mono{font-family:Consolas,"Cascadia Mono","Courier New",monospace;font-size:.87em;overflow-wrap:anywhere;background:rgba(35,110,119,.07);padding:1px 5px;border-radius:3px}
+pre code{background:transparent;padding:0;border-radius:0}
+.layout{display:grid;grid-template-columns:252px minmax(0,1fr);gap:40px;max-width:1560px;padding:40px 36px 72px;margin:auto}
+.layout>main{min-width:0}
+.rail{position:sticky;top:24px;align-self:start;max-height:calc(100vh - 48px);overflow:auto;padding-right:12px}
+.brand{font:12px/1.7 Consolas,monospace;letter-spacing:2px;color:var(--accent);border-bottom:2px solid var(--ink);padding-bottom:15px;margin-bottom:15px}
+.rail .site-nav{display:block;border-bottom:1px solid var(--line);margin-bottom:15px;padding-bottom:13px}
+.site-nav a{padding:7px 10px;display:block;border-left:2px solid transparent;font-size:13px;text-decoration:none;border-bottom:1px solid var(--line)}
+.site-nav a[aria-current=page]{background:var(--wash);border-left-color:var(--accent);font-weight:700;color:var(--ink)}
+.rail .toc a{display:block;padding:6px 0;text-decoration:none;font-size:12px;line-height:1.55;border-bottom:1px solid var(--line)}
+.rail .toc a.active{font-weight:700;color:var(--ink);border-left:3px solid var(--accent);padding-left:8px}
+.rail .toc b{font:11px Consolas,monospace;color:var(--muted);display:inline-block;min-width:24px;margin-right:6px}
+.rail .toc a.sub{padding-left:20px;font-size:11.5px;color:var(--muted)}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+button{font:12px/1.5 "Microsoft YaHei",sans-serif;padding:6px 10px;background:var(--paper);color:var(--accent);border:1px solid var(--line);border-radius:3px;cursor:pointer}
+button:hover{border-color:var(--accent);background:var(--wash)}
+.eyebrow,.num{font:12px/1.6 Consolas,monospace;letter-spacing:2px;color:var(--accent)}
+.lede{font-size:18px;max-width:940px}
+.meta{font-size:13px;border-block:1px solid var(--line);padding:14px 0;margin:20px 0}
+.meta p{margin:4px 0}
+.chapter{padding:38px 0 26px;border-bottom:1px solid var(--line)}
+.num{display:block;margin-bottom:8px}
+.takeaway{border-left:4px solid var(--accent);background:var(--wash);padding:18px 22px;margin:20px 0;border-radius:0 5px 5px 0}
+.note{font-size:14px;background:#f2e9d9;border-left:3px solid var(--warm);padding:15px 20px;margin:20px 0;border-radius:0 5px 5px 0}
+.warn{font-size:14px;background:var(--soft-red);border-left:3px solid var(--red);padding:15px 20px;margin:20px 0;border-radius:0 5px 5px 0}
+.math-box{background:var(--paper);border:1px solid var(--line);border-left:4px solid var(--ink);padding:16px 20px;margin:20px 0;border-radius:4px;font-family:Consolas,"Cascadia Mono","Microsoft YaHei",monospace;font-size:13.5px;line-height:1.85;overflow-x:auto}
+.math-box .hl{color:var(--accent);font-weight:700}
+.math-box .hl-warm{color:var(--warm);font-weight:700}
+.math-box .hl-red{color:var(--red);font-weight:700}
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:20px 0}
+.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0}
+.mini-card{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:16px 18px}
+.mini-card h4{margin:0 0 8px;font-size:15px}
+.mini-card p{margin:0;font-size:14px;line-height:1.7}
+.badge{display:inline-block;font:11px/1.4 Consolas,monospace;padding:2px 7px;border-radius:3px;border:1px solid var(--accent);color:var(--accent);background:var(--soft-teal);margin-right:6px;vertical-align:middle}
+.badge.warm{border-color:var(--warm);color:#7a4b12;background:var(--soft-warm)}
+.badge.red{border-color:var(--red);color:#7a221b;background:var(--soft-red)}
+.table-scroll{overflow:auto;margin:20px 0;border:1px solid var(--line);border-radius:4px}
+table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--paper);min-width:680px}
+th{background:var(--wash);color:var(--ink);text-align:left;font-weight:600}
+td,th{border-bottom:1px solid var(--line);padding:11px 14px;vertical-align:top}
+tr:last-child td{border-bottom:0}
+.diagram{margin:24px 0;border:1px solid var(--line);background:var(--paper);border-radius:7px;overflow:hidden}
+.diagram figcaption{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:12px 16px;background:var(--wash);font-size:14.5px;font-weight:600;color:var(--ink)}
+.diagram-scroll{overflow:auto;padding:12px 8px}
+.diagram svg{display:block;max-width:100%;height:auto;min-width:900px;font-family:"Microsoft YaHei","PingFang SC",Consolas,sans-serif}
+.diagram .caption{font-size:12.5px;color:var(--muted);border-top:1px solid var(--line);margin:0;padding:11px 16px;line-height:1.7}
+.evidence{margin:20px 0;border:1px solid var(--line);background:#edf0e9;border-radius:5px;font-size:13px}
+summary{cursor:pointer;padding:12px 15px;color:var(--accent);font-weight:600;list-style-position:inside}
+details[open]>summary{border-bottom:1px solid var(--line)}
+.source{padding:12px 15px 4px}
+.source pre{margin:0 0 12px;padding:15px 16px;background:var(--paper);border:1px solid var(--line);border-radius:4px;overflow:auto;line-height:1.68;max-height:760px}
+.source pre code{font-size:12.2px;white-space:pre;overflow-wrap:normal;color:#1e3538}
+.source .ln{display:inline-block;width:36px;margin-right:10px;padding-right:8px;border-right:1px solid var(--line);color:#8a9a96;text-align:right;user-select:none}
+.explain-list{margin:14px 0 6px;padding:0;list-style:none}
+.explain-list li{background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:4px;padding:11px 15px;margin-bottom:10px;font-size:14px;line-height:1.75}
+.explain-list li strong{color:var(--ink)}
+.rail small{font-size:11px;color:var(--muted);display:block;line-height:1.6}
+footer{padding-top:24px;font-size:12px;color:var(--muted)}
+#progress{position:fixed;top:0;left:0;height:3px;background:var(--accent);z-index:20;width:0}
+@media(max-width:1080px){.layout{grid-template-columns:minmax(0,1fr);padding:24px 20px 55px;gap:16px}.rail{position:static;max-height:none;padding:0}.rail .site-nav{display:flex;flex-wrap:wrap;gap:3px}.rail .site-nav a{flex:1;min-width:120px}.rail .toc{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px 16px}.rail small{display:none}.grid-2,.grid-3{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.layout{padding:20px 14px 45px}.rail .toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media print{.layout{display:block;padding:0}.rail,#progress,.tools{display:none}body{background:#fff;font-size:11.5px}.diagram{break-inside:avoid}.diagram-scroll{overflow:visible}.diagram svg{min-width:0;max-width:100%}.evidence:not([open]){display:none}.source pre{max-height:none;white-space:pre-wrap}.chapter{padding:18px 0}.table-scroll{overflow:visible}table{min-width:0;font-size:10.5px}}
+</style><style id="val-portal-bar-css">
+.val-portal-bar{
+  box-sizing:border-box;
+  width:100%;
+  min-height:40px;
+  padding:6px 18px;
+  background:#f1f5f9;
+  border-bottom:1px solid #cbd5e1;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px 14px;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:12.5px;
+  line-height:1.4;
+  color:#334155;
+  position:relative;
+  z-index:60;
+}
+.val-portal-bar *{box-sizing:border-box;}
+.val-portal-left,.val-portal-right{
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+}
+.val-portal-bar a{
+  color:#1d4ed8;text-decoration:none;font-weight:600;
+  padding:3px 9px;border-radius:6px;
+  background:#ffffff;border:1px solid #cbd5e1;
+  transition:background .15s ease,border-color .15s ease,color .15s ease;
+}
+.val-portal-bar a:hover{
+  background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;
+}
+.val-portal-bar a.val-primary{
+  background:#1e3a8a;color:#ffffff;border-color:#1e3a8a;
+}
+.val-portal-bar a.val-primary:hover{
+  background:#1d4ed8;border-color:#1d4ed8;color:#ffffff;
+}
+.val-portal-sep{color:#94a3b8;font-size:11px;}
+.val-portal-cur{
+  font-weight:700;color:#0f172a;padding:2px 6px;
+}
+.val-portal-tag{
+  font-size:11.5px;color:#475569;font-weight:500;
+}
+</style>
+</head><body>
+<div id="progress" aria-hidden="true"></div>
+<nav class="val-portal-bar" aria-label="学习仓库全局导航"><div class="val-portal-left"><a class="val-primary" href="../../index.html">← 学习总门户</a><a href="../index.html">PR 实战馆</a><span class="val-portal-sep">/</span><span class="val-portal-cur">PR #22716 · HiSparse Prefill 修复走读</span></div><div class="val-portal-right"><span class="val-portal-tag">关联知识点：</span><a href="../../modules/operators-attention.html">Attention/HiSparse 模块</a><a href="../topics/hisparse.html">HiSparse 专题</a><a href="../../wiki/sparse-offload.html">Wiki·稀疏卸载</a></div></nav>
+<div class="layout" id="top">
+<aside class="rail">
+  <div class="brand">PR #22716 WALKTHROUGH<br>HISPARSE PREFILL FIX</div>
+  <nav class="site-nav" aria-label="主题导航">
+    <a href="../index.html">目录首页</a>
+    <a href="../topics/hisparse.html">01 HiSparse 总览与详细机制</a>
+    <a href="../topics/pcp.html">02 PCP 原生设计</a>
+    <a href="../topics/hisparse-pcp.html">03 HiSparse + PCP 组合设计</a>
+    <a href="../pr-21892/index.html">04 #21892 图解设计</a>
+    <a href="../pr-22716/index.html" aria-current="page">05 #22716 子页 PA_BSND 与 PCP 修复</a>
+    <a href="../pr-23855/index.html">06 #23855 DSV4.1 独立适配</a>
+  </nav>
+  <nav class="toc" aria-label="本页目录">
+    <a href="#c1"><b>01</b>三大根因与方案演进</a>
+    <a href="#c2"><b>02</b>16 行子页对齐与 gcd 推导</a>
+    <a class="sub" href="#c2-16-64">↳ 16 vs 64 与页大小识别</a>
+    <a href="#c3"><b>03</b>457adecbb 源码逐行精讲</a>
+    <a class="sub" href="#c3-layout">↳ KV 排布变换 1+3 速查</a>
+    <a class="sub" href="#c3-pcp-walkthrough">↳ 混批拆解与 PCP 数字推演</a>
+    <a href="#c4"><b>04</b>四路径对比与 8 卡 A5 实测</a>
+    <a href="#c5"><b>05</b>HostMirror 掩盖边界</a>
+  </nav>
+  <div class="tools">
+    <button type="button" id="toggle-evidence" aria-expanded="true">折叠全部源码</button>
+    <button type="button" id="print-page">打印 / PDF</button>
+  </div>
+  <small>最终提交：<code>457adecbb</code>（base <code>13fea4411</code>）<br>变更规模：<code>4 files, +564 / -58</code><br>CI 全绿：<code>pre-commit</code> · <code>DCO</code> · <code>cpu-ut (v0.34.0 &amp; c410543)</code> · <code>ci-gate</code><br>关联 PR：<a href="https://github.com/vllm-project/vllm-ascend/pull/22716">vllm-ascend#22716</a></small>
+</aside>
+
+<main>
+<header>
+  <span class="eyebrow">PR #22716 · BUGFIX / PERFORMANCE · COMMIT 457ADECBB</span>
+  <h1>#22716 图解与源码逐行精讲：<br>16 行子页 PA_BSND、统一 Staged Prefill 与 PCP Padding 修复</h1>
+  <p class="lede">在 HMA 共享显存池下，1-row 对齐（<code>568</code> 行）因 <code>gcd(568, 128) = 8 &lt; 16</code> 无法直走原生 <code>PA_BSND</code>，而粗暴拉齐到 128-row 整页（<code>640</code> 行）又会损失 <code>-11.25%</code> GPU blocks。最终合入就绪提交 <code>457adecbb</code> 通过在源 C8 稀疏 <code>MLAAttentionSpec</code> 声明 <code>MultipleOf(16)</code> 子页对齐 + 运行时 <code>gcd(stride_rows, block_size)</code> 零拷贝重解释（<code>576</code> 行 → <code>64</code> 行子页），一举挽回 <strong>+11.1% GPU blocks</strong>，并同步修复 PCP padding 切片 / <code>state_indices</code> 负占位符越界，且将非常驻 / 未对齐的 C8 与 BF16 staged prefill 统一收口到 <code>PA_BSND</code>。</p>
+  <div class="meta">
+    <p><strong>PR 标题：</strong><code>[Bugfix][HiSparse] Use 16-row sub-page PA_BSND and unified staged prefill with PCP padding</code></p>
+    <p><strong>最终提交：</strong><a href="https://github.com/vllm-project/vllm-ascend/pull/22716">vllm-project/vllm-ascend#22716</a> @ <code>457adecbb</code>（base <code>13fea4411</code>，<code>4 files changed, +564 / -58</code>）</p>
+    <p><strong>CI 门禁全绿：</strong><code>pre-commit</code> ✅ · <code>DCO</code> ✅ · <code>cpu-ut (vllm@v0.34.0)</code> ✅ · <code>cpu-ut (vllm@c410543)</code> ✅ · <code>ci-gate</code> ✅</p>
+    <p><strong>改动文件：</strong><code>vllm_ascend/hisparse/binding.py</code>（<code>+29/-5</code>）、<code>vllm_ascend/attention/sfa_hisparse.py</code>（<code>+83/-52</code>）、<code>tests/ut/distributed/kv_transfer/test_hisparse_foundation_cpu.py</code>（<code>+215/-1</code>）、<code>tests/ut/distributed/kv_transfer/test_hisparse_pcp_cpu.py</code>（<code>+237/-0</code>）</p>
+  </div>
+</header>
+
+<!-- ==================== SECTION 01 ==================== -->
+<section class="chapter" id="c1">
+  <span class="num">SECTION 01</span>
+  <h2>三大根因与方案演进：为什么需要 16 行子页 <code>PA_BSND</code>？</h2>
+  <p>在 <code>vllm-ascend</code> 的 HiSparse 路径中，Prefill 阶段的性能与容量一直受限于三个耦合问题。提交 <code>457adecbb</code> 正是对这三大根因的完整收敛，既解决了 <code>origin/main</code> 1-row 对齐无法直读 <code>PA_BSND</code> 的性能塌方，又彻底消除了早期整页 128-row 对齐（<code>640</code> 行）带来的显存容量浪费。</p>
+
+  <div class="grid-3">
+    <div class="mini-card">
+      <h4><span class="badge red">根因 1</span>HMA 1-row 不可直读 vs 128-row 过对齐浪费</h4>
+      <p>以 22 层 FP8 Indexer 的 C8 HiSparse 为例，HMA 共享池 1-row 基线块步长为 <code>568</code> 行（<code>372,608 B</code>），由于 <code>gcd(568, 128) = 8 &lt; 16</code>，不满足 Ascend <code>PA_BSND</code> 的 16 行对齐要求，Resident 直读返回 <code>None</code>。而早期 128-row 整页对齐方案虽把步长推到 <code>640</code> 行（5 整页），却让每块多占 <code>+12.68%</code> 行数，导致可用 GPU blocks 损失 <strong>-11.25%</strong>。</p>
+    </div>
+    <div class="mini-card">
+      <h4><span class="badge warm">根因 2</span>PCP Rank Padding 长度误杀与 <code>-1</code> 槽位越界</h4>
+      <p>在 <code>PCP &gt; 1</code> 场景下，rank 间对齐会在张量尾部补齐 padding 行，使 <code>query</code> / <code>query_rope</code> / <code>logical_topk</code> 长度大于 <code>num_prefill_tokens</code>，触发旧代码严格相等检查 <code>==</code> 误杀；同时 <code>cache.runtime.request_state_indices</code> 可能携带 <code>-1</code> 占位符，直接送入 <code>cache.block_table.index_select(0, ...)</code> 会导致非法负索引越界。</p>
+    </div>
+    <div class="mini-card">
+      <h4><span class="badge">根因 3</span>非常驻 / 未对齐 C8 与 BF16 绕过 <code>PA_BSND</code></h4>
+      <p>一旦 Resident 零拷贝直读不命中（例如上下文存在 Host 缺页、<code>stride_rows</code> 未按 16 行对齐，或非 C8 BF16 模式），<code>stage_prefill_rows</code> 产出的紧致 <code>staged</code> 缓存本身已是规则分页块，但旧代码全部掉回 <code>_attention_physical</code>——执行全批 <code>[T, K]</code> int64 物理行索引解析 + BF16 分块重打包或 C8 <code>TND</code> <code>argsort</code>。</p>
+    </div>
+  </div>
+
+  <div class="takeaway">
+    <strong>掉进 <code>stage_prefill_rows</code> 后到底发生了什么？（区分 Host H2D、NPU D2D 与算子差异）</strong>
+    <ol style="margin:8px 0 0">
+      <li><strong>全页常驻时不触发 Host H2D，但仍有 NPU D2D 搬运开销</strong>：当 <code>all_context_pages_resident=True</code> 时，<code>stage_prefill_rows</code> 内部因 <code>miss_mask == 0</code> 跳过 Host→NPU H2D，但每层依然分配临时 <code>staged</code> 显存并执行 NPU D2D <code>gather_prefill_cache</code>。因此零拷贝 Resident 子页 <code>PA_BSND</code> 相比「1-row + staged <code>PA_BSND</code>」仍能在 8 卡 A5 上进一步把 Mean TTFT 再压低 <strong>-4.94% ~ -6.62%</strong>。</li>
+      <li><strong>非全常驻 / 未对齐时，统一 Staged <code>PA_BSND</code> 彻底消除 <code>_attention_physical</code> 瓶颈</strong>：即使必须经过 <code>stage_prefill_rows</code>，<code>457adecbb</code> 让 C8 直接 <code>staged.unsqueeze(2)</code> 零额外拷贝进 <code>PA_BSND</code>，让 BF16 一次性 <code>split(latent, rope)</code> 后复用父类分页 SFA，不再做全批 <code>[T, K]</code> int64 索引解析与重打包（BF16 <code>1×70K</code> TTFT 骤降 <strong>-71.0%</strong>）。</li>
+    </ol>
+  </div>
+
+  <figure class="diagram">
+    <figcaption><span>图 1：三条 HMA 布局与 Prefill 路径对比 — 1-row (568) 回退 vs 旧 128-row (640) 浪费 vs 457adecbb 16-row 子页 (576) + 统一 Staged PA_BSND</span></figcaption>
+    <div class="diagram-scroll">
+      <svg viewBox="0 0 1060 470" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ar-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#236e77"/></marker>
+          <marker id="ar-warm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#a56b28"/></marker>
+          <marker id="ar-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#9e332b"/></marker>
+        </defs>
+
+        <!-- Row 1: 1-row (568) fallback -->
+        <rect x="16" y="14" width="1028" height="122" rx="7" fill="#fdf6f5" stroke="#d9b7b4"/>
+        <text x="30" y="38" font-size="13.5" font-weight="700" fill="#9e332b">① 1-row 基线（origin/main · 568 行/块 = 372,608 B）— 无法直读 PA_BSND</text>
+        <rect x="30" y="52" width="156" height="54" rx="5" fill="#fffef9" stroke="#cfd9d3"/>
+        <text x="108" y="75" text-anchor="middle" font-size="12" font-weight="700" fill="#173c40">Block 0 · L0</text>
+        <text x="108" y="94" text-anchor="middle" font-size="11" fill="#687976">128 行 (83,968 B)</text>
+        <rect x="194" y="52" width="164" height="54" rx="5" fill="#f8e3d6" stroke="#a56b28" stroke-dasharray="4 3"/>
+        <text x="276" y="75" text-anchor="middle" font-size="12" font-weight="700" fill="#824d12">HMA 块内余部</text>
+        <text x="276" y="94" text-anchor="middle" font-size="11" fill="#824d12">440 行 (步长 568 行)</text>
+        <rect x="366" y="52" width="158" height="54" rx="5" fill="#fffef9" stroke="#d9b7b4"/>
+        <text x="445" y="75" text-anchor="middle" font-size="12" font-weight="700" fill="#173c40">Block 1 · L0</text>
+        <text x="445" y="94" text-anchor="middle" font-size="11" fill="#9e332b">gcd(568,128)=8 &lt; 16</text>
+        <path d="M532 79 L590 79" stroke="#9e332b" stroke-width="2.2" marker-end="url(#ar-red)"/>
+        <rect x="598" y="48" width="430" height="62" rx="5" fill="#f8dfdc" stroke="#9e332b"/>
+        <text x="813" y="73" text-anchor="middle" font-size="12.5" font-weight="700" fill="#7a221b">Resident PA_BSND 返回 None → 退回 stage_prefill_rows</text>
+        <text x="813" y="95" text-anchor="middle" font-size="11" fill="#7a221b">每层临时 staged + NPU D2D；旧版再掉 _attention_physical (TND / gather)</text>
+        <text x="30" y="126" font-size="11.5" fill="#7a221b">痛点：568 行虽紧凑，但最大公约数仅 8 行，不满足 PA_BSND 16 行对齐门槛，叠加 PCP 长度误杀导致全量掉慢路径。</text>
+
+        <!-- Row 2: Legacy 128-row (640) waste -->
+        <rect x="16" y="150" width="1028" height="122" rx="7" fill="#faf5ec" stroke="#d9c4a3"/>
+        <text x="30" y="174" font-size="13.5" font-weight="700" fill="#824d12">② 旧 128-row 整页方案（640 行/块 = 419,840 B）— 可直读 PA_BSND，但显存容量损失大</text>
+        <rect x="30" y="188" width="156" height="54" rx="5" fill="#fffef9" stroke="#a56b28"/>
+        <text x="108" y="211" text-anchor="middle" font-size="12" font-weight="700" fill="#173c40">Block 0 (Page 0)</text>
+        <text x="108" y="230" text-anchor="middle" font-size="11" fill="#687976">128 行 (83,968 B)</text>
+        <rect x="194" y="188" width="164" height="54" rx="5" fill="#f7ebd8" stroke="#a56b28" stroke-dasharray="4 3"/>
+        <text x="276" y="211" text-anchor="middle" font-size="12" font-weight="700" fill="#824d12">整页填充间隙</text>
+        <text x="276" y="230" text-anchor="middle" font-size="11" fill="#824d12">512 行 (4 整页)</text>
+        <rect x="366" y="188" width="158" height="54" rx="5" fill="#fffef9" stroke="#a56b28"/>
+        <text x="445" y="211" text-anchor="middle" font-size="12" font-weight="700" fill="#173c40">Block 1 (Page 5)</text>
+        <text x="445" y="230" text-anchor="middle" font-size="11" fill="#824d12">640 行 (+12.68%)</text>
+        <path d="M532 215 L590 215" stroke="#a56b28" stroke-width="2.2" marker-end="url(#ar-warm)"/>
+        <rect x="598" y="184" width="430" height="62" rx="5" fill="#f7ebd8" stroke="#a56b28"/>
+        <text x="813" y="209" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6c4213">page_stride = 5, rem = 0 → 整页 PA_BSND</text>
+        <text x="813" y="231" text-anchor="middle" font-size="11" fill="#824d12">代价：每块多占 72 行，GPU blocks -11.25%（并发 8.59x）</text>
+        <text x="30" y="262" font-size="11.5" fill="#824d12">痛点：强行按 128 行整页向上取整（5 页 = 419,840 B），为对齐白白浪费约 1/9 的 NPU KV 显存池。</text>
+
+        <!-- Row 3: Final 457adecbb 16-row sub-page (576) + unified staged PA_BSND -->
+        <rect x="16" y="286" width="1028" height="170" rx="7" fill="#f2f7f6" stroke="#236e77" stroke-width="1.4"/>
+        <text x="30" y="310" font-size="13.5" font-weight="700" fill="#173c40">③ 最终方案 457adecbb（16-row 子页 · 576 行/块 = 377,856 B）+ 统一 Staged PA_BSND</text>
+        <rect x="30" y="324" width="156" height="58" rx="5" fill="#e3f0ef" stroke="#236e77" stroke-width="1.5"/>
+        <text x="108" y="348" text-anchor="middle" font-size="12" font-weight="700" fill="#173c40">Block 0 · L0</text>
+        <text x="108" y="368" text-anchor="middle" font-size="11" fill="#236e77">2×64 行子页 (0, 1)</text>
+        <rect x="194" y="324" width="164" height="58" rx="5" fill="#e9eeea" stroke="#236e77" stroke-dasharray="4 3"/>
+        <text x="276" y="348" text-anchor="middle" font-size="12" font-weight="700" fill="#236e77">紧凑余部 + 8 行对齐</text>
+        <text x="276" y="368" text-anchor="middle" font-size="11" fill="#236e77">7×64 行子页 (2..8)</text>
+        <rect x="366" y="324" width="158" height="58" rx="5" fill="#e3f0ef" stroke="#236e77" stroke-width="1.5"/>
+        <text x="445" y="348" text-anchor="middle" font-size="12" font-weight="700" fill="#173c40">Block 1 · L0</text>
+        <text x="445" y="368" text-anchor="middle" font-size="11" fill="#236e77">2×64 行子页 (9, 10)</text>
+        <path d="M532 353 L590 353" stroke="#236e77" stroke-width="2.2" marker-end="url(#ar-teal)"/>
+        <rect x="598" y="318" width="430" height="70" rx="5" fill="#d5ecea" stroke="#236e77" stroke-width="1.8"/>
+        <text x="813" y="340" text-anchor="middle" font-size="12.5" font-weight="700" fill="#173c40">gcd(576, 128) = 64 → sub_pages = 2, page_stride = 9</text>
+        <text x="813" y="360" text-anchor="middle" font-size="11" fill="#236e77">Resident 零拷贝子页 PA_BSND · 较 640 挽回 +11.1% GPU blocks</text>
+        <text x="813" y="379" text-anchor="middle" font-size="11" fill="#173c40">非常驻 / 未对齐 C8 &amp; BF16 统一走 Staged PA_BSND</text>
+        <rect x="30" y="402" width="998" height="40" rx="5" fill="#e3f0ef" stroke="#b6d1ce"/>
+        <text x="46" y="426" font-size="12" font-weight="700" fill="#173c40">兼得容量与速度：较 568 仅 +1.41% stride（-1.39% blocks），较 640 并发 8.59x → 9.52x；同步修复 PCP padding 与 state_indices -1 越界</text>
+      </svg>
+    </div>
+    <p class="caption">图 1：从 1-row 回退（568 行）、旧 128-row 整页（640 行）演进到最终 <code>457adecbb</code> 的 16-row 子页（576 行）+ 统一 Staged <code>PA_BSND</code> 架构对比。</p>
+  </figure>
+</section>
+
+<!-- ==================== SECTION 02 ==================== -->
+<section class="chapter" id="c2">
+  <span class="num">SECTION 02</span>
+  <h2>16 行子页对齐推导、<code>gcd</code> 子页重解释与双 Core 规划器兼容</h2>
+  <p><code>457adecbb</code> 的核心洞见非常直接：Ascend <code>PA_BSND</code> 算子并不要求物理块步长必须是逻辑 <code>block_size = 128</code> 的整数倍——它只要求<strong>传给算子的子页大小 <code>pa_block_size</code> 是 16 的正整数倍</strong>（<code>PA_BLOCK_ALIGNMENT = 16</code>），且同时整除逻辑页 <code>block_size</code> 与物理块行步长 <code>stride_rows</code>！因此只要让 <code>stride_rows</code> 对齐到 16 行，就能用 <code>pa_block_size = gcd(stride_rows, block_size)</code> 零拷贝切出等长子页视图。</p>
+
+  <h3>2.1 三种对齐策略的精确数学对比（22 层 / 21 层 FP8 Indexer &amp; 非 16 倍块长）</h3>
+  <div class="math-box">
+<strong>【已知参数 · 22 层 FP8 Indexer + C8 HiSparse（<code>block_size = 128</code>，<code>C8_ROW_BYTES = 656 B</code>）】</strong><br>
+1. 单行 C8 KV 宽度：<code>C8_ROW_BYTES = 512 B (int8/fp8 NoPE) + 128 B (bf16 RoPE) + 16 B (fp32 scale) = <span class="hl">656 B</span></code><br>
+2. 单个完整 MLA 逻辑页：<code>128 × 656 = <span class="hl">83,968 B</span></code>；4 层打包 Resident/Hot 组：<code>4 × 83,968 = 335,872 B</code><br>
+3. 22 层 FP8 Indexer 打包组（单页 <code>128 × (128 + 4) = 16,896 B</code>）：<code>22 × 16,896 = <span class="hl-warm">371,712 B</span></code>（驱动共享池最大块需求）<br>
+<br>
+<strong>【方案 A · 1-row 基线（<code>origin/main</code>）→ 568 行，无法直读 <code>PA_BSND</code>】</strong><br>
+• HMA 共享池取 <code>lcm(656, 128) = 5,248 B</code>（8 行）对齐：<code>ceil(371,712 / 5,248) × 8 = <span class="hl-red">568 行</span></code>（<code>372,608 B</code>）<br>
+• <code>gcd(568, 128) = <span class="hl-red">8 &lt; 16</span></code> → 不满足 16 行子页对齐，Resident 直读返回 <code>None</code>。<br>
+<br>
+<strong>【方案 B · 旧 128-row 整页对齐（早期草案）→ 640 行，容量损失 -11.25%】</strong><br>
+• 强制对齐到 <code>128 × 656 = 83,968 B</code>：<code>ceil(371,712 / 83,968) = 5 整页 = <span class="hl-warm">640 行</span></code>（<code>419,840 B</code>）<br>
+• 相比 568 行步长暴涨 <code>+12.68%</code>（多出 72 行/块），导致 NPU 可用 GPU blocks 损失 <span class="hl-red">-11.25%</span>（实测并发 <code>8.59x</code>）。<br>
+<br>
+<strong>【方案 C · 最终 16-row 子页对齐（<code>457adecbb</code>）→ 仅在源 C8 稀疏 <code>MLAAttentionSpec</code> 声明 <code>MultipleOf(16)</code>】</strong><br>
+• Core <code>c410543</code> 自动将 <code>MultipleOf(16)</code> 传播至合成 <code>HiSparseHotSpec</code>（对齐 <code>16 × 656 = 10,496 B</code>）；Core <code>v0.34.0</code> 则兼容落回 <code>640</code> 行整页：<br>
+  ① <strong>22 层 FP8 Indexer（<code>block_size=128</code>）</strong>：<code>ceil(371,712 / 10,496) × 16 = <span class="hl">576 行</span></code>（<code>377,856 B</code>）<br>
+     ↳ 较 568 行仅 <code>+1.41%</code> stride（<code>-1.39%</code> GPU blocks）；相对 640 行挽回 <span class="hl">+11.1% GPU blocks（并发 9.52x）</span>！<br>
+     ↳ <code>pa_block_size = gcd(576, 128) = <span class="hl">64</span></code> → <code>sub_pages = 128 / 64 = <span class="hl">2</span></code>，<code>page_stride = 576 / 64 = <span class="hl">9</span></code>。<br>
+  ② <strong>21 层 FP8 Indexer（<code>block_size=128</code>）</strong>：<code>21 × 16,896 = 354,816 B</code> → <span class="hl">544 行</span>（<code>356,864 B</code>），<span class="hl">0.00% 额外开销</span>（1-row 基线本就是 544 行）！<br>
+     ↳ <code>pa_block_size = gcd(544, 128) = <span class="hl">32</span></code> → <code>sub_pages = 128 / 32 = <span class="hl">4</span></code>，<code>page_stride = 544 / 32 = <span class="hl">17</span></code>。<br>
+  ③ <strong>非 16 倍块长（<code>block_size=24</code>）</strong>：不满足 <code>block_size % 16 == 0</code>，<strong>不声明 <code>MultipleOf(16)</code></strong>，Core <code>c410543</code> 保持原样 <span class="hl">104 行</span>（不引入任何 16 行过对齐）。
+  </div>
+
+  <h3>2.2 576 行物理块重解释为 <code>9 × 64</code> 行子页与页表展开图解</h3>
+  <p>在 22 层 FP8 Indexer 配置下，每个 576 行（<code>377,856 B</code>）的共享物理块恰好被均匀切分为 <strong>9 个 64 行子页</strong>（<code>page_stride = 9</code>）。其中每个 128 行的 MLA 层占据 <strong>2 个连续子页</strong>（<code>sub_pages = 2</code>），4 层 Resident 占 8 个子页，块尾留白恰好是 1 个 64 行子页。通过 <code>flat_view.view(-1, 64, 1, 656)</code> 零拷贝构造子页视图后，只需把原始 <code>cache.block_table</code> 按 <code>(table.mul(9).unsqueeze(-1) + [0, 1]).flatten(1)</code> 展开，即可让 <code>PA_BSND</code> 精准跳过 Indexer、同块其他层与尾隙，<strong>0 拷贝、0 内核改动</strong>直读物理 Resident！</p>
+
+  <figure class="diagram">
+    <figcaption><span>图 2：576 行共享物理块重解释为 9 × 64 行子页（sub_pages=2, page_stride=9）与 PA_BSND 页表展开寻址</span></figcaption>
+    <div class="diagram-scroll">
+      <svg viewBox="0 0 1060 560" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="m-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#236e77"/></marker>
+        </defs>
+
+        <!-- 上半部分：576 行共享池子页切分 -->
+        <rect x="16" y="14" width="1028" height="296" rx="8" fill="#fffef9" stroke="#173c40" stroke-width="1.5"/>
+        <text x="34" y="39" font-size="13.5" font-weight="700" fill="#173c40">HMA 共享池物理块（22 层 FP8 Indexer + C8 Resident/Hot · 每块 576 行 = 377,856 B = 9 × 64 行子页）</text>
+
+        <!-- 9 个子页列头 -->
+        <text x="230" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+0 (64行)</text>
+        <text x="324" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+1 (64行)</text>
+        <text x="418" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+2 (64行)</text>
+        <text x="512" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+3 (64行)</text>
+        <text x="606" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+4 (64行)</text>
+        <text x="700" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+5 (64行)</text>
+        <text x="794" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+6 (64行)</text>
+        <text x="888" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+7 (64行)</text>
+        <text x="982" y="64" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">+8 (64行)</text>
+
+        <!-- Block 0: Indexer 22L -->
+        <text x="34" y="96" font-size="12.5" font-weight="700" fill="#173c40">Block 0</text>
+        <text x="34" y="114" font-size="11" fill="#687976">Indexer (22层)</text>
+        <rect x="186" y="75" width="732" height="48" rx="4" fill="#e6eaf8" stroke="#5c7caa" stroke-width="1.4"/>
+        <text x="552" y="97" text-anchor="middle" font-size="12" font-weight="700" fill="#223859">22 层 FP8 Indexer（22 × 16,896 B = 371,712 B ≈ 566.6 行）</text>
+        <text x="552" y="114" text-anchor="middle" font-size="10.5" fill="#465e85">物理子页槽 Sub 0 ~ Sub 8（L0 寻址时整块跳过）</text>
+        <rect x="924" y="75" width="102" height="48" rx="4" fill="#f3f4f2" stroke="#9aa8a4" stroke-dasharray="4 3"/>
+        <text x="975" y="96" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">补齐至 576 行</text>
+        <text x="975" y="113" text-anchor="middle" font-size="10.5" fill="#687976">+6,144 B</text>
+
+        <!-- Block 1: Resident (L0~L3) -->
+        <text x="34" y="158" font-size="12.5" font-weight="700" fill="#236e77">Block 1</text>
+        <text x="34" y="176" font-size="11" fill="#236e77">Resident (L0~L3)</text>
+        <rect x="186" y="137" width="88" height="50" rx="4" fill="#ccebe8" stroke="#236e77" stroke-width="2"/>
+        <text x="230" y="158" text-anchor="middle" font-size="11.5" font-weight="700" fill="#173c40">L0 · Sub 9</text>
+        <text x="230" y="175" text-anchor="middle" font-size="10.5" fill="#236e77">行 0..63</text>
+        <rect x="280" y="137" width="88" height="50" rx="4" fill="#ccebe8" stroke="#236e77" stroke-width="2"/>
+        <text x="324" y="158" text-anchor="middle" font-size="11.5" font-weight="700" fill="#173c40">L0 · Sub 10</text>
+        <text x="324" y="175" text-anchor="middle" font-size="10.5" fill="#236e77">行 64..127</text>
+        <rect x="374" y="137" width="182" height="50" rx="4" fill="#eef4f3" stroke="#9ab8b4"/>
+        <text x="465" y="158" text-anchor="middle" font-size="11.5" font-weight="700" fill="#304347">L1 (128 行)</text>
+        <text x="465" y="175" text-anchor="middle" font-size="10.5" fill="#687976">Sub 11, 12</text>
+        <rect x="562" y="137" width="182" height="50" rx="4" fill="#eef4f3" stroke="#9ab8b4"/>
+        <text x="653" y="158" text-anchor="middle" font-size="11.5" font-weight="700" fill="#304347">L2 (128 行)</text>
+        <text x="653" y="175" text-anchor="middle" font-size="10.5" fill="#687976">Sub 13, 14</text>
+        <rect x="750" y="137" width="182" height="50" rx="4" fill="#eef4f3" stroke="#9ab8b4"/>
+        <text x="841" y="158" text-anchor="middle" font-size="11.5" font-weight="700" fill="#304347">L3 (128 行)</text>
+        <text x="841" y="175" text-anchor="middle" font-size="10.5" fill="#687976">Sub 15, 16</text>
+        <rect x="938" y="137" width="88" height="50" rx="4" fill="#f3f4f2" stroke="#9aa8a4" stroke-dasharray="4 3"/>
+        <text x="982" y="158" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">Sub 17</text>
+        <text x="982" y="175" text-anchor="middle" font-size="10" fill="#687976">64 行间隙</text>
+
+        <!-- 中间省略提示 -->
+        <text x="606" y="216" text-anchor="middle" font-size="11.5" fill="#687976">⋯  Block 2 ~ Block 6（涵盖其他 Resident / Hot / Indexer 物理块，每块占 9 子页，共跳过 5 × 9 = 45 个子页）  ⋯</text>
+
+        <!-- Block 7: Resident (L0~L3) -->
+        <text x="34" y="258" font-size="12.5" font-weight="700" fill="#236e77">Block 7</text>
+        <text x="34" y="276" font-size="11" fill="#236e77">Resident (L0~L3)</text>
+        <rect x="186" y="237" width="88" height="50" rx="4" fill="#ccebe8" stroke="#236e77" stroke-width="2"/>
+        <text x="230" y="258" text-anchor="middle" font-size="11.5" font-weight="700" fill="#173c40">L0 · Sub 63</text>
+        <text x="230" y="275" text-anchor="middle" font-size="10.5" fill="#236e77">行 0..63</text>
+        <rect x="280" y="237" width="88" height="50" rx="4" fill="#ccebe8" stroke="#236e77" stroke-width="2"/>
+        <text x="324" y="258" text-anchor="middle" font-size="11.5" font-weight="700" fill="#173c40">L0 · Sub 64</text>
+        <text x="324" y="275" text-anchor="middle" font-size="10.5" fill="#236e77">行 64..127</text>
+        <rect x="374" y="237" width="182" height="50" rx="4" fill="#eef4f3" stroke="#9ab8b4"/>
+        <text x="465" y="258" text-anchor="middle" font-size="11.5" font-weight="700" fill="#304347">L1 (128 行)</text>
+        <text x="465" y="275" text-anchor="middle" font-size="10.5" fill="#687976">Sub 65, 66</text>
+        <rect x="562" y="237" width="182" height="50" rx="4" fill="#eef4f3" stroke="#9ab8b4"/>
+        <text x="653" y="258" text-anchor="middle" font-size="11.5" font-weight="700" fill="#304347">L2 (128 行)</text>
+        <text x="653" y="275" text-anchor="middle" font-size="10.5" fill="#687976">Sub 67, 68</text>
+        <rect x="750" y="237" width="182" height="50" rx="4" fill="#eef4f3" stroke="#9ab8b4"/>
+        <text x="841" y="258" text-anchor="middle" font-size="11.5" font-weight="700" fill="#304347">L3 (128 行)</text>
+        <text x="841" y="275" text-anchor="middle" font-size="10.5" fill="#687976">Sub 69, 70</text>
+        <rect x="938" y="237" width="88" height="50" rx="4" fill="#f3f4f2" stroke="#9aa8a4" stroke-dasharray="4 3"/>
+        <text x="982" y="258" text-anchor="middle" font-size="10.5" font-weight="700" fill="#687976">Sub 71</text>
+        <text x="982" y="275" text-anchor="middle" font-size="10" fill="#687976">64 行间隙</text>
+
+        <!-- 下半部分：子页表展开流程 -->
+        <rect x="16" y="328" width="1028" height="216" rx="8" fill="#f2f7f6" stroke="#236e77" stroke-width="1.5"/>
+        <text x="34" y="356" font-size="13.5" font-weight="700" fill="#173c40">L0 层的 PA_BSND 零拷贝子页寻址：flat_view.view(-1, 64, 1, 656) + 子页表展开</text>
+        <text x="34" y="381" font-size="12" fill="#304347">示例：请求逻辑页 0 位于 <tspan font-weight="700" fill="#173c40">Block 1</tspan>，逻辑页 1 位于 <tspan font-weight="700" fill="#173c40">Block 7</tspan>（原始 <tspan font-family="Consolas,monospace" fill="#236e77">cache.block_table = [1, 7]</tspan>）：</text>
+
+        <!-- 左卡片 -->
+        <rect x="34" y="402" width="222" height="122" rx="6" fill="#fffef9" stroke="#236e77" stroke-width="1.4"/>
+        <text x="145" y="428" text-anchor="middle" font-size="12.5" font-weight="700" fill="#173c40">① 原始物理块号</text>
+        <text x="145" y="458" text-anchor="middle" font-size="13" font-weight="700" font-family="Consolas,monospace" fill="#236e77">table = [1, 7]</text>
+        <text x="145" y="486" text-anchor="middle" font-size="11" fill="#687976">逻辑页 0 → Block 1</text>
+        <text x="145" y="506" text-anchor="middle" font-size="11" fill="#687976">逻辑页 1 → Block 7</text>
+
+        <!-- 箭头 1 -->
+        <path d="M262 463 L328 463" stroke="#236e77" stroke-width="2.2" marker-end="url(#m-teal)"/>
+        <text x="295" y="450" text-anchor="middle" font-size="11" font-weight="700" fill="#236e77">×9+[0,1]</text>
+
+        <!-- 中卡片 -->
+        <rect x="334" y="402" width="360" height="122" rx="6" fill="#d5ecea" stroke="#236e77" stroke-width="1.8"/>
+        <text x="514" y="428" text-anchor="middle" font-size="12.5" font-weight="700" fill="#173c40">② 子页步长缩放 + 展开（page_stride=9, sub_pages=2）</text>
+        <text x="514" y="458" text-anchor="middle" font-size="11.5" font-weight="700" font-family="Consolas,monospace" fill="#173c40">(table.mul(9).unsqueeze(-1) + [0, 1]).flatten(1)</text>
+        <text x="514" y="486" text-anchor="middle" font-size="13" font-weight="700" font-family="Consolas,monospace" fill="#236e77">→ [9, 10, 63, 64]</text>
+        <text x="514" y="509" text-anchor="middle" font-size="11" fill="#304347">精准跳过 Indexer、他层与块尾 64 行间隙</text>
+
+        <!-- 箭头 2 -->
+        <path d="M700 463 L744 463" stroke="#236e77" stroke-width="2.2" marker-end="url(#m-teal)"/>
+        <text x="722" y="450" text-anchor="middle" font-size="11" font-weight="700" fill="#236e77">直传</text>
+
+        <!-- 右卡片 -->
+        <rect x="750" y="402" width="276" height="122" rx="6" fill="#fffef9" stroke="#236e77" stroke-width="1.4"/>
+        <text x="888" y="428" text-anchor="middle" font-size="12.5" font-weight="700" fill="#173c40">③ PA_BSND 硬件直读 (bs=64)</text>
+        <text x="888" y="456" text-anchor="middle" font-size="11.5" fill="#236e77">Sub 9, 10 → Block 1 的 L0 (128 行)</text>
+        <text x="888" y="481" text-anchor="middle" font-size="11.5" fill="#236e77">Sub 63, 64 → Block 7 的 L0 (128 行)</text>
+        <text x="888" y="506" text-anchor="middle" font-size="11" font-weight="700" fill="#173c40">0 拷贝 · 0 staged · 0 内核改动</text>
+      </svg>
+    </div>
+    <p class="caption">图 2：每层的 <code>c8_storage_view(view.cache)</code> 均从该层在 Block 0 中的起始行偏移（如 L1 为 <code>+128</code> 行）构造线性 <code>flat_view</code>，再重塑为 <code>(-1, 64, 1, 656)</code>；<code>block_table</code> 经 <code>×9 + [0,1]</code> 展开后，CANN <code>PA_BSND</code> 以 <code>block_size=64</code> 直接寻址，无需修改算子内核。</p>
+  </figure>
+
+  <h3>2.3 <code>gcd(stride_rows, 128)</code> 子页分解速查表</h3>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th><code>stride_rows</code></th><th><code>pa_block_size = gcd(stride, 128)</code></th><th>满足 <code>% 16 == 0</code></th><th><code>sub_pages</code></th><th><code>page_stride</code></th><th>典型场景与路由路径</th></tr></thead>
+      <tbody>
+        <tr><td><code>128</code></td><td><code>128</code></td><td>✅</td><td><code>1</code></td><td><code>1</code></td><td>无间隙独立布局；Resident <code>PA_BSND</code> 直读（无需页表展开）</td></tr>
+        <tr><td><code>256</code></td><td><code>128</code></td><td>✅</td><td><code>1</code></td><td><code>2</code></td><td>2 整页步长；Resident <code>PA_BSND</code> 仅 <code>mul(2)</code></td></tr>
+        <tr><td><strong><code>576</code></strong></td><td><strong><code>64</code></strong></td><td>✅</td><td><strong><code>2</code></strong></td><td><strong><code>9</code></strong></td><td><strong>22 层 FP8 Indexer（<code>c410543</code> + <code>MultipleOf(16)</code>）</strong>；Resident 零拷贝子页 <code>PA_BSND</code></td></tr>
+        <tr><td><strong><code>544</code></strong></td><td><strong><code>32</code></strong></td><td>✅</td><td><strong><code>4</code></strong></td><td><strong><code>17</code></strong></td><td><strong>21 层 FP8 Indexer</strong>；<code>0.00%</code> 额外显存开销，Resident 零拷贝子页 <code>PA_BSND</code></td></tr>
+        <tr><td><code>528</code></td><td><code>16</code></td><td>✅</td><td><code>8</code></td><td><code>33</code></td><td>最小 16 行子页边界；Resident 零拷贝子页 <code>PA_BSND</code></td></tr>
+        <tr><td><code>568</code></td><td><code>8</code></td><td>❌（<code>8 &lt; 16</code>）</td><td>—</td><td>—</td><td>1-row 未对齐（无 <code>MultipleOf(16)</code>）；返回 <code>None</code> → <strong>统一 Staged <code>PA_BSND</code></strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>2.4 双版本 vLLM Core 规划器行为对比（<code>v0.34.0</code> vs <code>c410543</code>）</h3>
+  <p>CI 同时覆盖 <code>vllm@v0.34.0</code> 与 <code>vllm@c410543</code> 两个 Core 基线。<code>457adecbb</code> 仅在源 C8 稀疏 <code>MLAAttentionSpec</code> 声明 <code>MultipleOf(16)</code>，在两个 Core 上均严格安全、零回归：</p>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>场景</th><th><code>vllm@c410543</code>（支持 <code>MultipleOf</code> 传播至 <code>HiSparseHotSpec</code>）</th><th><code>vllm@v0.34.0</code>（<code>HiSparseHotSpec</code> 按整页默认对齐）</th></tr></thead>
+      <tbody>
+        <tr><td><strong><code>HotSpec</code> 对齐行为</strong></td><td>继承源 <code>MLAAttentionSpec</code> 的 <code>MultipleOf(16)</code> → <code>16 × 656 = 10,496 B</code></td><td><code>block_stride_alignment is None</code> → 回退默认整页 <code>block_size × 656</code></td></tr>
+        <tr><td><strong>22 层 FP8 Indexer (<code>bs=128</code>)</strong></td><td><strong><code>576</code> 行</strong>，<code>gcd=64</code>（<code>sub_pages=2, page_stride=9</code>），较 640 挽回 <code>+11.1%</code> GPU blocks</td><td><code>640</code> 行，<code>gcd=128</code>（<code>sub_pages=1, page_stride=5</code>），同样零拷贝命中 <code>PA_BSND</code></td></tr>
+        <tr><td><strong>21 层 FP8 Indexer (<code>bs=128</code>)</strong></td><td><strong><code>544</code> 行</strong>，<code>gcd=32</code>（<code>sub_pages=4, page_stride=17</code>），<code>0.00%</code> 额外开销</td><td><code>640</code> 行，<code>gcd=128</code>（<code>sub_pages=1, page_stride=5</code>）</td></tr>
+        <tr><td><strong>非 16 倍块长 (<code>bs=24</code>, 22L)</strong></td><td>不声明 <code>MultipleOf(16)</code>，保持紧凑 <strong><code>104</code> 行</strong>（<code>104 % 16 != 0</code>，无过对齐）</td><td>按自身 24 行整页对齐到 <code>120</code> 行（<code>120 % 24 == 0</code>）</td></tr>
+        <tr><td><strong>Host Source 缓存布局</strong></td><td>均保持无填充 <code>128 × 656 B</code>（不浪费任何 CPU DRAM）</td><td>均保持无填充 <code>128 × 656 B</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div id="c2-16-64">
+    <h3>2.5 「<code>16</code> 与 <code>64</code> 各自用在哪？算子怎么知道页大小？」对照速查</h3>
+    <p>读源码时最容易混淆两个数字：常量 <code>16</code>（<code>PA_BLOCK_ALIGNMENT</code>）与 22 层实测日志里常见的 <code>64</code>（<code>pa_block_size</code>）。两者作用域完全不同，切勿混为一谈：</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>数字</th><th>本质与来源</th><th>代码中的具体出现位置</th><th>是否用于 Staged 路径</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong><code>16</code></strong><br><span class="badge">硬件硬门槛</span></td>
+            <td><strong>共享常量 <code>PA_BLOCK_ALIGNMENT = 16</code></strong>：AscendC <code>PA_BSND</code> kernel tiling 的底层硬约束（要求 <code>blockSize_ &gt;= 16</code> 且 <code>blockSize_ % 16 == 0</code>）。</td>
+            <td>
+              ① <strong>预分配规划</strong>（<code>binding.py</code> L116-L131）：仅对源 C8 稀疏 <code>MLAAttentionSpec</code> 声明 <code>MultipleOf(16)</code>，同时限定 <code>block_size &gt;= 16 and block_size % 16 == 0</code>，保住 <code>block_size=4/8/24</code> 单测且不误伤非 16 倍块长配置；<br>
+              ② <strong>Resident 路径判定</strong>（<code>sfa_hisparse.py</code> L696-L698）：校验 <code>pa_block_size % 16 == 0</code>——<strong>必不可少</strong>，因为即便 <code>block_size = 128</code>，若未对齐步长 <code>568</code>，<code>gcd(568, 128) = 8</code> 依然不满足 16 倍门槛；<br>
+              ③ <strong>Staged 路径准入</strong>（<code>sfa_hisparse.py</code> L784）：防御性检查 <code>staged.shape[1] % 16 == 0</code>，将 <code>block_size = 8</code> 等小块干净导回 <code>_attention_physical</code>。
+            </td>
+            <td>✅ 是（第 ③ 处防御性准入检查）</td>
+          </tr>
+          <tr>
+            <td><strong><code>64</code></strong><br><span class="badge warm">动态子页</span></td>
+            <td><strong>非硬编码常量</strong>，而是 22 层 HMA（<code>stride_rows = 576</code>）下动态算出的最大公约子页：<code>pa_block_size = math.gcd(576, 128) = 64</code>。<br>不同配置下自动变化：21 层为 <code>gcd(544, 128) = 32</code>，<code>vllm@v0.34.0</code> 整页对齐为 <code>gcd(640, 128) = 128</code>。</td>
+            <td><strong>仅出现在 Resident 路径</strong>（<code>sfa_hisparse.py</code> L696-L708，<code>_try_c8_resident_prefill</code>）：把带 HMA 块尾空洞的共享物理池零拷贝重塑为 <code>pa_block_size</code> 行子页，再展开 <code>block_table</code> 精准跳过 Indexer、他层与尾隙。</td>
+            <td>❌ <strong>完全不用</strong>：<code>stage_prefill_rows</code> 产出的 <code>staged</code> 缓冲连续紧凑、无 HMA 空洞，直接吃完整逻辑 <code>block_size = 128</code>。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="takeaway">
+      <strong>算子怎么知道本次页大小是 <code>64</code> 还是 <code>128</code>？</strong><br>
+      在 <code>layout_kv="PA_BSND"</code> 下，<code>npu_kv_quant_sparse_flash_attention</code> 与 <code>npu_sparse_flash_attention</code>（见 <code>vllm_ascend/device/device_op.py</code>）<strong>不需要额外传入标量 <code>block_size</code> 参数</strong>，而是直接读取 KV 张量 <code>[num_blocks, block_size, num_kv_heads, head_dim]</code> 的第 1 维 <strong><code>kv.shape[1]</code></strong>：
+      Resident 路径传入 <code>flat_view.view(-1, pa_block_size, 1, 656)</code>（<code>shape[1] = 64</code> / <code>32</code> / <code>128</code>）配展开后的子页 <code>table</code>；Staged 路径传入 <code>staged.unsqueeze(2)</code> 或 <code>(latent.contiguous(), rope.contiguous())</code>（<code>shape[1] = 128</code>）配原始 <code>staged_table</code>。底层内核直接按 <code>kv.shape[1]</code> 查 <code>block_table</code>，零内核改动。
+    </div>
+  </div>
+</section>
+
+<!-- ==================== SECTION 03 ==================== -->
+<section class="chapter" id="c3">
+  <span class="num">SECTION 03</span>
+  <h2><code>457adecbb</code> 源码逐行精讲（100% 原始提交逐字对照）</h2>
+  <p>以下所有代码片段均与最终 CI 全绿提交 <code>457adecbb</code> <strong>逐字一致</strong>（保留原始行号与英文注释），每段源码紧随逐行中文机制解析，方便对照审阅与后续维护。</p>
+
+  <div id="c3-layout">
+    <h3>3.0 「KV 排布到底在哪变？」1 处预分配对齐 + 3 处运行时变换速查</h3>
+    <p>把全链路拆开看，<code>457adecbb</code> 中与 KV 排布相关的改动只有<strong> 1 处规划期对齐 + 3 处运行时排布适配</strong>——其中只有 Staged BF16 的 <code>split().contiguous()</code> 触发真实排布搬运，其余全部是零拷贝元信息 / 视图变换：</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>阶段与路径</th><th>代码位置（<code>457adecbb</code>）</th><th>排布变换动作</th><th>张量形态变化</th><th>拷贝性质</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>预分配阶段</strong><br>HMA 步长对齐</td>
+            <td><code>binding.py</code><br><code>align_hisparse_indexer_specs</code> (L116-L131)</td>
+            <td>仅对源 C8 稀疏 <code>MLAAttentionSpec</code>（<code>block_size &gt;= 16</code> 且 <code>% 16 == 0</code>）声明 <code>MultipleOf(16)</code>，让 Core planner 把共享 slab 物理块步长从 <code>568</code> 对齐到 <code>576</code> 行（<code>576 % 64 == 0</code>）。</td>
+            <td>建池前静态确定<br><code>bytes_per_block = 576 × 656 B</code></td>
+            <td><span class="badge">规划期 0 拷贝</span><br>不搬数据，为后续零拷贝子页铺路</td>
+          </tr>
+          <tr>
+            <td><strong>运行时 ①</strong><br>Resident C8 子页重排</td>
+            <td><code>c8.py</code> <code>c8_storage_view</code> (L59) +<br><code>sfa_hisparse.py</code> <code>_try_c8_resident_prefill</code> (L692-L708)</td>
+            <td><code>c8_storage_view(view.cache)</code> 先将带 HMA 间隙的 3D strided 池零拷贝展平为连续行视图 <code>flat_view</code>（<code>[rows, 1, 656]</code>），再 <code>.view(-1, pa_block_size, 1, 656)</code> 切成 64 行子页；物理页表（如 <code>[1, 7]</code>）按 <code>×9 + [0, 1]</code> 展开为子页表 <code>[9, 10, 63, 64]</code> 跳过尾部空洞。</td>
+            <td><code>[pages, 128, 656]</code> (stride <code>576×656</code>)<br>→ <code>[sub_pages, 64, 1, 656]</code></td>
+            <td><span class="badge">零拷贝视图</span><br><code>storage.data_ptr() == view.cache.data_ptr()</code></td>
+          </tr>
+          <tr>
+            <td><strong>运行时 ②</strong><br>Staged C8 补头维</td>
+            <td><code>sfa_hisparse.py</code><br><code>_execute_sparse_flash_attention_process</code> (L787-L788) → <code>_run_paged_prefill</code></td>
+            <td><code>stage_prefill_rows</code> 产出的 <code>staged</code> 已是连续紧凑的 <code>[B, S, 656]</code>，仅调用 <code>staged.unsqueeze(2)</code> 补出 <code>N = 1</code> 头维，直接连同 <code>staged_table</code> 传入 <code>_run_paged_prefill</code>。</td>
+            <td><code>[B, S, 656]</code><br>→ <code>[B, S, 1, 656]</code></td>
+            <td><span class="badge">零额外拷贝</span><br>排布适配纯视图（仅前序 staging 搬页）</td>
+          </tr>
+          <tr>
+            <td><strong>运行时 ③</strong><br>Staged BF16 拆分连续化</td>
+            <td><code>sfa_hisparse.py</code><br><code>_execute_sparse_flash_attention_process</code> (L789-L792) → <code>_run_paged_prefill</code></td>
+            <td>BF16 <code>staged</code> 末维 <code>576</code> 把 NoPE(<code>512</code>) 与 RoPE(<code>64</code>) 拼在一起，经 <code>staged.unsqueeze(2).split((512, 64), dim=-1)</code> 拆开后调用 <code>.contiguous()</code> 生成独立连续的 <code>(latent, rope)</code> <code>PA_BSND</code> 张量。</td>
+            <td><code>[B, S, 576]</code><br>→ <code>([B, S, 1, 512], [B, S, 1, 64])</code></td>
+            <td><span class="badge warm">唯一真正排布拷贝</span><br>每层对唯一 staged 页一次性拷贝重排</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <h3>3.1 <code>vllm_ascend/hisparse/binding.py</code> — <code>PA_BLOCK_ALIGNMENT</code> 与 <code>align_hisparse_indexer_specs</code></h3>
+  <details class="evidence" open>
+    <summary>vllm_ascend/hisparse/binding.py (L24-L25, L85-L135) — 457adecbb 完整逐字源码</summary>
+    <div class="source"><pre><code><span class="ln"> 24</span># Ascend PA_BSND requires block_size &gt;= 16 and divisible by 16.
+<span class="ln"> 25</span>PA_BLOCK_ALIGNMENT = 16
+<span class="ln">...</span>
+<span class="ln"> 85</span>def align_hisparse_indexer_specs(
+<span class="ln"> 86</span>    specs: dict[str, KVCacheSpec],
+<span class="ln"> 87</span>    *,
+<span class="ln"> 88</span>    packed_row_bytes: int | None = None,
+<span class="ln"> 89</span>) -&gt; dict[str, KVCacheSpec]:
+<span class="ln"> 90</span>    """Declare dense indexer-page and C8 sub-page alignment to Core's planner.
+<span class="ln"> 91</span>
+<span class="ln"> 92</span>    Core includes this alignment when sizing each physical device block, before
+<span class="ln"> 93</span>    choosing the block count. Non-sparse source MLA specs and host layout stay
+<span class="ln"> 94</span>    intact.
+<span class="ln"> 95</span>    """
+<span class="ln"> 96</span>    if packed_row_bytes is not None and packed_row_bytes &lt;= 0:
+<span class="ln"> 97</span>        raise ValueError("HiSparse packed row width must be positive")
+<span class="ln"> 98</span>    aligned = {}
+<span class="ln"> 99</span>    for name, spec in specs.items():
+<span class="ln">100</span>        current = spec.get_block_stride_alignment()
+<span class="ln">101</span>        alignment = current
+<span class="ln">102</span>        updates: dict[str, Any] = {}
+<span class="ln">103</span>        if isinstance(spec, AscendSFAIndexerCacheSpec):
+<span class="ln">104</span>            _validate_indexer_spec(spec)
+<span class="ln">105</span>            if spec.cache_sparse_li_c8:
+<span class="ln">106</span>                # K and scale occupy separate contiguous regions within each
+<span class="ln">107</span>                # page. Reserve both before Core computes the layer stride.
+<span class="ln">108</span>                updates["page_size_padded"] = max(spec.page_size_bytes, spec.page_size_padded or 0)
+<span class="ln">109</span>                alignment = math.lcm(alignment, spec.head_size, torch.float32.itemsize)
+<span class="ln">110</span>            else:
+<span class="ln">111</span>                alignment = math.lcm(alignment, spec.page_size_bytes)
+<span class="ln">112</span>        elif packed_row_bytes is not None and isinstance(spec, (HiSparseResidentSpec, HiSparseHotSpec)):
+<span class="ln">113</span>            # Core derives these synthetic specs without the source row alignment.
+<span class="ln">114</span>            # Declare it before shared-slab sizing, never round runtime addresses.
+<span class="ln">115</span>            alignment = math.lcm(alignment, packed_row_bytes)
+<span class="ln">116</span>        elif (
+<span class="ln">117</span>            packed_row_bytes is not None
+<span class="ln">118</span>            and isinstance(spec, MLAAttentionSpec)
+<span class="ln">119</span>            and spec.cache_role is SparseCacheRole.SPARSE
+<span class="ln">120</span>            and spec.block_size &gt;= PA_BLOCK_ALIGNMENT
+<span class="ln">121</span>            and spec.block_size % PA_BLOCK_ALIGNMENT == 0
+<span class="ln">122</span>        ):
+<span class="ln">123</span>            # Declare 16-row C8 PA_BSND sub-page alignment on sparse MLA specs
+<span class="ln">124</span>            # so Core propagates it when deriving HiSparseHotSpec.
+<span class="ln">125</span>            existing = spec.block_stride_alignment
+<span class="ln">126</span>            if existing is None or isinstance(existing, MultipleOf):
+<span class="ln">127</span>                target = MultipleOf(math.lcm(existing.base if existing is not None else 1, PA_BLOCK_ALIGNMENT))
+<span class="ln">128</span>                if target != existing:
+<span class="ln">129</span>                    updates["block_stride_alignment"] = target
+<span class="ln">130</span>            else:
+<span class="ln">131</span>                alignment = math.lcm(alignment, PA_BLOCK_ALIGNMENT * packed_row_bytes)
+<span class="ln">132</span>        if alignment != current:
+<span class="ln">133</span>            updates["block_stride_alignment"] = alignment
+<span class="ln">134</span>        aligned[name] = replace(spec, **updates) if updates else spec
+<span class="ln">135</span>    return aligned</code></pre></div>
+  </details>
+
+  <ul class="explain-list">
+    <li><strong><code>L24-L25</code> 统一常量导出</strong>：定义并导出 <code>PA_BLOCK_ALIGNMENT = 16</code>，供 <code>binding.py</code>（建池规划）与 <code>sfa_hisparse.py</code>（运行时子页校验与 staged 准入）共享，消除魔法数字漂移。</li>
+    <li><strong><code>L103-L115</code> 保持 Indexer 与合成 Spec 最小约束不变</strong>：<code>AscendSFAIndexerCacheSpec</code> 不再强加 128 行整页约束；派生合成的 <code>HiSparseResidentSpec</code> 与 <code>HiSparseHotSpec</code> 依然保持 1-row（<code>packed_row_bytes</code>）最小对齐——避免把非 16 倍块长（如 <code>block_size=24</code>）或非稀疏层拖入过对齐。</li>
+    <li><strong><code>L116-L131</code> 为什么只在源 C8 稀疏 <code>MLAAttentionSpec</code> 声明 <code>MultipleOf(16)</code>？</strong>因为 vLLM Core 的 <code>layout.py</code> 在构建 HiSparse 分组时，会丢弃调用方预先传入的派生 Spec，直接从源 <code>MLAAttentionSpec</code> 重新生成 <code>HiSparseResidentSpec</code> 和 <code>HiSparseHotSpec</code>；在 Core <code>c410543</code> 中，<code>MLAAttentionSpec.block_stride_alignment</code> 会被自动传播到 <code>HiSparseHotSpec</code>，从而在 shared-slab 统一装箱阶段驱动 Resident 与 Hot 共同使用的 <code>bytes_per_block</code> 对齐到 <code>16 × packed_row_bytes</code>，同时 CPU Host Source 布局不受影响。</li>
+    <li><strong><code>L120-L121</code> &amp; <code>L125-L131</code> 精准门禁与合并规则</strong>：仅当 <code>packed_row_bytes is not None</code>（C8 路径）、<code>cache_role is SparseCacheRole.SPARSE</code> 且 <code>block_size</code> 是 16 的正整数倍时生效；若原有 <code>block_stride_alignment</code> 为 <code>None</code> 或 <code>MultipleOf(k)</code>，取 <code>MultipleOf(lcm(k, 16))</code>（如已有 <code>MultipleOf(32)</code> 则保持不变）；若为整型字节对齐，则合并 <code>lcm(alignment, 16 * packed_row_bytes)</code>。</li>
+  </ul>
+
+  <h3>3.2 <code>vllm_ascend/attention/sfa_hisparse.py</code> — <code>_can_use_paged_prefill</code>、<code>_run_paged_prefill</code> 与 <code>_try_c8_resident_prefill</code></h3>
+  <details class="evidence" open>
+    <summary>vllm_ascend/attention/sfa_hisparse.py (L637-L718) — 457adecbb 完整逐字源码</summary>
+    <div class="source"><pre><code><span class="ln">637</span>    def _can_use_paged_prefill(self, query, query_rope, logical_topk, metadata, query_ends, key_lengths) -&gt; bool:
+<span class="ln">638</span>        num_prefill_tokens = metadata.num_actual_tokens - metadata.num_decode_tokens
+<span class="ln">639</span>        return (
+<span class="ln">640</span>            query_rope is not None
+<span class="ln">641</span>            and not metadata.hisparse_for_capture
+<span class="ln">642</span>            and num_prefill_tokens &gt; 0
+<span class="ln">643</span>            and metadata.num_reqs == metadata.num_decodes + metadata.num_prefills
+<span class="ln">644</span>            and min(query.shape[0], query_rope.shape[0], logical_topk.shape[0]) &gt;= num_prefill_tokens
+<span class="ln">645</span>            and query_ends.shape == key_lengths.shape == (metadata.num_reqs,)
+<span class="ln">646</span>        )
+<span class="ln">647</span>
+<span class="ln">648</span>    def _run_paged_prefill(
+<span class="ln">649</span>        self, query, query_rope, logical_topk, metadata, query_ends, key_lengths, kv_cache, block_table
+<span class="ln">650</span>    ):
+<span class="ln">651</span>        num_decodes = metadata.num_decodes
+<span class="ln">652</span>        num_decode_tokens = metadata.num_decode_tokens
+<span class="ln">653</span>        num_prefill_tokens = metadata.num_actual_tokens - num_decode_tokens
+<span class="ln">654</span>        if num_decodes:
+<span class="ln">655</span>            query_ends = query_ends[num_decodes:] - num_decode_tokens
+<span class="ln">656</span>            key_lengths = key_lengths[num_decodes:]
+<span class="ln">657</span>        return super()._execute_sparse_flash_attention_process(
+<span class="ln">658</span>            query[:num_prefill_tokens],
+<span class="ln">659</span>            query_rope[:num_prefill_tokens],
+<span class="ln">660</span>            kv_cache,
+<span class="ln">661</span>            logical_topk[:num_prefill_tokens].unsqueeze(1),
+<span class="ln">662</span>            metadata,
+<span class="ln">663</span>            query_ends,
+<span class="ln">664</span>            key_lengths,
+<span class="ln">665</span>            block_table=block_table,
+<span class="ln">666</span>        )
+<span class="ln">667</span>
+<span class="ln">668</span>    def _try_c8_resident_prefill(self, query, query_rope, logical_topk, metadata, query_ends, key_lengths):
+<span class="ln">669</span>        if not self.enable_sparse_sfa_c8 or not self._can_use_paged_prefill(
+<span class="ln">670</span>            query, query_rope, logical_topk, metadata, query_ends, key_lengths
+<span class="ln">671</span>        ):
+<span class="ln">672</span>            return None
+<span class="ln">673</span>        cache = self.hisparse_cache
+<span class="ln">674</span>        view = cache.view
+<span class="ln">675</span>        state_indices = cache.runtime.request_state_indices
+<span class="ln">676</span>        if (
+<span class="ln">677</span>            not cache.all_context_pages_resident
+<span class="ln">678</span>            or cache.dummy_batch
+<span class="ln">679</span>            or cache.draft_layer
+<span class="ln">680</span>            or view is None
+<span class="ln">681</span>            or cache.block_table is None
+<span class="ln">682</span>            or state_indices is None
+<span class="ln">683</span>            or state_indices.numel() &lt; metadata.num_reqs
+<span class="ln">684</span>            or get_forward_context().cudagraph_runtime_mode != CUDAGraphMode.NONE
+<span class="ln">685</span>            or torch.npu.is_current_stream_capturing()
+<span class="ln">686</span>        ):
+<span class="ln">687</span>            return None
+<span class="ln">688</span>
+<span class="ln">689</span>        # Read the exact layer's live Resident table after the connector updates
+<span class="ln">690</span>        # it. Reinterpret the HMA-strided C8 slab as sub-pages of size
+<span class="ln">691</span>        # gcd(stride_rows, block_size) so PA_BSND reads it directly with 0 copy.
+<span class="ln">692</span>        try:
+<span class="ln">693</span>            flat_view, block, stride_rows, _ = c8_storage_view(view.cache)
+<span class="ln">694</span>        except ValueError:
+<span class="ln">695</span>            return None
+<span class="ln">696</span>        pa_block_size = math.gcd(stride_rows, block)
+<span class="ln">697</span>        if pa_block_size % PA_BLOCK_ALIGNMENT:
+<span class="ln">698</span>            return None
+<span class="ln">699</span>        sub_pages = block // pa_block_size
+<span class="ln">700</span>        page_stride = stride_rows // pa_block_size
+<span class="ln">701</span>        storage = flat_view.view(-1, pa_block_size, 1, C8_ROW_BYTES)
+<span class="ln">702</span>
+<span class="ln">703</span>        num_decodes = metadata.num_decodes
+<span class="ln">704</span>        prefill_states = state_indices[num_decodes : metadata.num_reqs].clamp_min(0).to(torch.long)
+<span class="ln">705</span>        table = cache.block_table.index_select(0, prefill_states).clamp_min_(0).mul_(page_stride)
+<span class="ln">706</span>        if sub_pages > 1:
+<span class="ln">707</span>            offsets = torch.arange(sub_pages, device=table.device, dtype=table.dtype)
+<span class="ln">708</span>            table = (table.unsqueeze(-1) + offsets).flatten(1)
+<span class="ln">709</span>        output = self._run_paged_prefill(
+<span class="ln">710</span>            query, query_rope, logical_topk, metadata, query_ends, key_lengths, (storage,), table
+<span class="ln">711</span>        )
+<span class="ln">712</span>        logger.info_once(
+<span class="ln">713</span>            "[hisparse] Resident paged Prefill active: mixed=%s, pa_block_size=%d",
+<span class="ln">714</span>            bool(num_decodes),
+<span class="ln">715</span>            pa_block_size,
+<span class="ln">716</span>            scope="process",
+<span class="ln">717</span>        )
+<span class="ln">718</span>        return output</code></pre></div>
+  </details>
+
+  <ul class="explain-list">
+    <li><strong><code>L637-L646</code> 抽离公共准入守卫 <code>_can_use_paged_prefill</code></strong>：统一服务 Resident 与 Staged 两条 <code>PA_BSND</code> 路径；第 644 行用 <code>min(...) &gt;= num_prefill_tokens</code> 放宽 PCP padding 导致的尾部多行长度，不再被旧版 <code>==</code> 误杀。</li>
+    <li><strong><code>L648-L666</code> 抽离公共执行器 <code>_run_paged_prefill</code></strong>：混部（<code>num_decodes &gt; 0</code>）时自动裁切并重标定 <code>query_ends = query_ends[num_decodes:] - num_decode_tokens</code> 与 <code>key_lengths</code>；向父类 <code>AscendSFAImpl._execute_sparse_flash_attention_process</code> 严格传入切片 <code>[:num_prefill_tokens]</code>，将 PCP 尾部 padding 交给外层统一补零。</li>
+    <li><strong><code>L692-L701</code> 零拷贝子页重解释与异常降级</strong>：调用共享工具 <code>c8_storage_view(view.cache)</code> 校验底层 3D strided slab 几何并提取 <code>flat_view</code>、<code>block</code>、<code>stride_rows</code>；遇到空缓存、非法 shape 或非行对齐步长抛出 <code>ValueError</code> 时干净降级返回 <code>None</code>（不崩溃）。随后计算 <code>pa_block_size = math.gcd(stride_rows, block)</code>，仅当可被 <code>PA_BLOCK_ALIGNMENT (16)</code> 整除时，零拷贝 <code>flat_view.view(-1, pa_block_size, 1, C8_ROW_BYTES)</code> 构造 4D <code>PA_BSND</code> 视图。</li>
+    <li><strong><code>L703-L708</code> PCP <code>-1</code> 占位符保护与子页表展开</strong>：<code>state_indices[num_decodes : metadata.num_reqs].clamp_min(0)</code> 彻底修复 PCP 场景下 <code>request_state_indices</code> 含 <code>-1</code> 占位符时 <code>index_select</code> 越界问题；<code>cache.block_table.index_select(...)</code> 返回新张量后再原地 <code>clamp_min_(0).mul_(page_stride)</code>（不污染原表）；当 <code>sub_pages &gt; 1</code>（例如 <code>576</code> 行对应 <code>sub_pages = 2</code>），用 <code>(table.unsqueeze(-1) + offsets).flatten(1)</code> 将每个逻辑页展开为连续 <code>sub_pages</code> 个子页编号。</li>
+    <li><strong><code>L712-L717</code> 进程级诊断日志</strong>：首次命中时打印 <code>mixed</code> 与实际生效的 <code>pa_block_size</code>（如 <code>64</code> / <code>32</code> / <code>128</code>），便于线上快速核验。</li>
+  </ul>
+
+  <div id="c3-pcp-walkthrough">
+    <h4>专题推演：为什么必须拆开 Decode 与 Prefill？+ <code>_run_paged_prefill</code> 混批与 PCP 切片数字追踪</h4>
+    <div class="grid-2">
+      <div class="mini-card">
+        <h4><span class="badge warm">Decode 前缀</span>Hot / Resident 槽位寻址 + ACLGraph 静态图</h4>
+        <p>Decode 仅读取每 token 稀疏 Top-K 行（如 2048 行），在 <code>_execute_sparse_flash_attention_process</code> (L744-L769) 通过 <code>cache.swap_in</code> 解析到轻量 <strong>Hot + Resident 物理行槽空间</strong>（<code>physical_kv_cache</code>），经 <code>_attention_physical</code> 按槽位索引访问；纯 Decode 步直接运行在 <strong>ACLGraph（<code>CUDAGraphMode.FULL</code>）</strong> 静态图内，依赖固定缓冲地址与 <code>attention_lengths</code>。</p>
+      </div>
+      <div class="mini-card">
+        <h4><span class="badge">Prefill 后半段</span>分页 Resident / Staged 缓冲 + Eager <code>PA_BSND</code></h4>
+        <p>Prefill（含 Chunked Prefill）需回读长上下文的全量历史 KV 页，不能挤占有限容量的 Hot LRU 槽，只能按 <code>block_table</code> 分页访问 <strong>Resident 池</strong>或 <strong>Staged 缓冲</strong>，在 Eager 模式下调用分页 <code>PA_BSND</code>。因为 vLLM 混批固定排布为「<strong>Decode 在前、Prefill 在后、PCP padding 在尾</strong>」，主入口先切出 Decode 前缀单独执行，再把后半段交给 <code>_run_paged_prefill</code>。</p>
+      </div>
+    </div>
+
+    <div class="math-box">
+<strong>【具体数字推演 · 4 请求混批 + 尾部 4 个 PCP Padding Token（严格对照 <code>sfa_hisparse.py</code> L637-L666, L735-L807）】</strong><br>
+• <strong>输入批次构成</strong>（<code>ql_nope.shape[0] = <span class="hl">16</span></code>）：<br>
+  ├─ Decode 前缀（<code>num_decodes = 2</code>）：<code>R0</code> (1 tok, KV=100) + <code>R1</code> (2 tok, KV=200) → <code>num_decode_tokens = <span class="hl-warm">3</span></code><br>
+  ├─ Prefill 段（<code>num_prefills = 2</code>）：<code>R2</code> (5 tok, KV=15) + <code>R3</code> (4 tok, KV=4) → <code>num_prefill_tokens = 12 - 3 = <span class="hl">9</span></code><br>
+  └─ PCP 尾部填充：<code>4</code> 行 padding（<code>num_actual_tokens = 12</code>，总长度 <code>12 + 4 = 16</code>）<br>
+• <strong>元数据数组</strong>：<code>query_ends = [1, 3, 8, 12]</code>，<code>key_lengths = [100, 200, 15, 4]</code><br>
+<br>
+<strong>① 主入口前缀切分（L735-L774）</strong><br>
+• L737：<code>prefill_valid_token_mask</code> 先把尾部 4 行 padding 的 <code>logical</code> 掩码为 <code>-1</code>；<br>
+• L744-L769：切出 Decode 前缀 <code>ql_nope[:3]</code> 走 <code>swap_in</code> + <code>_attention_physical</code> → <code>outputs[0]</code> shape = <code><span class="hl-warm">[3, H, D]</span></code>；<br>
+• L771-L773：切去 <code>num_decode = 3</code> 得到 Prefill 输入 <code>query = ql_nope[3:]</code>、<code>query_rope = q_pe[3:]</code>、<code>selected = logical[3:]</code>，长度均为 <code><span class="hl-warm">13</span></code> 行（<code>9</code> 真实 Prefill + <code>4</code> 尾 padding）。<br>
+<br>
+<strong>② 准入放行 &amp; <code>_run_paged_prefill</code> 归零裁尾（L637-L666）</strong><br>
+• L644（<code>_can_use_paged_prefill</code>）：<code>min(13, 13, 13) &gt;= 9</code> → <span class="hl">放行</span>（旧版 <code>==</code> 在 <code>13 != 9</code> 处直接误杀）；<br>
+• L654-L656（去掉前 2 条 Decode 并归零）：<code>query_ends = query_ends[2:] - 3 = <span class="hl">[5, 9]</span></code>（末元素 <code>9 == num_prefill_tokens</code>）；<code>key_lengths = key_lengths[2:] = <span class="hl">[15, 4]</span></code>；<br>
+• L657-L666：严格切片 <code>query[:9]</code>、<code>query_rope[:9]</code>、<code>logical_topk[:9].unsqueeze(1)</code> 裁掉尾部 4 行 padding，送入父类分页 <code>PA_BSND</code> → 返回 <code>outputs[1]</code> shape = <code><span class="hl">[9, H, D]</span></code>。<br>
+<br>
+<strong>③ 合并输出 + 尾部补零还原（L801-L807）</strong><br>
+• L804：<code>result = torch.cat(outputs, dim=0)</code> 拼接 <code>[3, H, D]</code> 与 <code>[9, H, D]</code> → <code><span class="hl">[12, H, D]</span></code>；<br>
+• L805-L806：因 <code>result.shape[0] (12) &lt; ql_nope.shape[0] (16)</code>，自动执行 <code>torch.cat((result, torch.zeros_like(ql_nope[12:])), dim=0)</code> 在尾部补齐 <code>4</code> 行零张量 → 最终输出 <code><span class="hl">[16, H, D]</span></code>，与 <code>ql_nope</code> 长度严丝合缝。
+    </div>
+  </div>
+
+  <h3>3.3 <code>vllm_ascend/attention/sfa_hisparse.py</code> — 统一 Staged <code>PA_BSND</code>（C8 + BF16）与 <code>_attention_physical</code> 回退</h3>
+  <details class="evidence" open>
+    <summary>vllm_ascend/attention/sfa_hisparse.py (L770-L807) — 457adecbb 完整逐字源码</summary>
+    <div class="source"><pre><code><span class="ln">770</span>        if metadata.num_prefills:
+<span class="ln">771</span>            query = ql_nope[num_decode:]
+<span class="ln">772</span>            query_rope = q_pe[num_decode:] if q_pe is not None else None
+<span class="ln">773</span>            selected = logical[num_decode:]
+<span class="ln">774</span>            prefill_args = (query, query_rope, selected, metadata, actual_seq_lengths_query, actual_seq_lengths_key)
+<span class="ln">775</span>            prefill_output = self._try_c8_resident_prefill(*prefill_args)
+<span class="ln">776</span>            if prefill_output is None:
+<span class="ln">777</span>                host = cache.runtime.host_cache
+<span class="ln">778</span>                host = host.view(-1, metadata.prefill.host_staging_plan.block_size, host.shape[-1])
+<span class="ln">779</span>                staged, staged_table, req_ids = self.index_group.stage_prefill_rows(
+<span class="ln">780</span>                    self.index_group_index, host, metadata
+<span class="ln">781</span>                )
+<span class="ln">782</span>                if (
+<span class="ln">783</span>                    (self.enable_sparse_sfa_c8 or self.qk_rope_head_dim)
+<span class="ln">784</span>                    and staged.shape[1] % PA_BLOCK_ALIGNMENT == 0
+<span class="ln">785</span>                    and self._can_use_paged_prefill(*prefill_args)
+<span class="ln">786</span>                ):
+<span class="ln">787</span>                    if self.enable_sparse_sfa_c8:
+<span class="ln">788</span>                        staged_kv: tuple[torch.Tensor, ...] = (staged.unsqueeze(2),)
+<span class="ln">789</span>                    else:
+<span class="ln">790</span>                        latent, rope = staged.unsqueeze(2).split((self.kv_lora_rank, self.qk_rope_head_dim), dim=-1)
+<span class="ln">791</span>                        staged_kv = (latent.contiguous(), rope.contiguous())
+<span class="ln">792</span>                    prefill_output = self._run_paged_prefill(*prefill_args, staged_kv, staged_table)
+<span class="ln">793</span>                else:
+<span class="ln">794</span>                    nonnegative = selected.clamp_min(0)
+<span class="ln">795</span>                    block_ids = nonnegative.to(torch.int64) // metadata.block_size
+<span class="ln">796</span>                    request_tables = staged_table[req_ids.to(torch.int64)]
+<span class="ln">797</span>                    physical = torch.gather(request_tables, 1, block_ids) * metadata.block_size
+<span class="ln">798</span>                    physical = physical + nonnegative % metadata.block_size
+<span class="ln">799</span>                    physical = physical.masked_fill(selected &lt; 0, -1).to(torch.int32)
+<span class="ln">800</span>                    prefill_output = self._attention_physical(query, query_rope, staged, physical)
+<span class="ln">801</span>            outputs.append(prefill_output)
+<span class="ln">802</span>        if not outputs:
+<span class="ln">803</span>            return torch.zeros_like(ql_nope)
+<span class="ln">804</span>        result = torch.cat(outputs, dim=0) if len(outputs) &gt; 1 else outputs[0]
+<span class="ln">805</span>        if result.shape[0] &lt; ql_nope.shape[0]:
+<span class="ln">806</span>            result = torch.cat((result, torch.zeros_like(ql_nope[result.shape[0] :])), dim=0)
+<span class="ln">807</span>        return result</code></pre></div>
+  </details>
+
+  <ul class="explain-list">
+    <li><strong><code>L782-L786</code> 统一准入判断</strong>：只要满足「C8 模式或含独立 RoPE 维度的 BF16 模式（<code>qk_rope_head_dim</code> 守卫，排除纯 NoPE）」、「<code>staged.shape[1]</code> 为 16 的倍数」以及 <code>_can_use_paged_prefill</code>，无论是 C8 还是 BF16 都直接走分页 <code>PA_BSND</code>，不再回退 <code>_attention_physical</code>。</li>
+    <li><strong><code>L787-L788</code> C8 Staged 零额外拷贝直通</strong>：<code>staged</code> 本身按 <code>(num_blocks, block_size, 656)</code> 紧凑存放，仅 <code>staged.unsqueeze(2)</code> 补齐 <code>num_kv_heads = 1</code> 维度即可零拷贝喂入 <code>_run_paged_prefill(..., staged_table)</code>，跳过 <code>[T, K]</code> 物理行索引解析与 <code>TND</code> <code>argsort</code>。</li>
+    <li><strong><code>L789-L791</code> BF16 Staged 一次性 Split 复用分页 SFA</strong>：对每个唯一 staged 页只执行一次 <code>split((kv_lora_rank, qk_rope_head_dim), dim=-1)</code> 并转为连续张量 <code>(latent.contiguous(), rope.contiguous())</code>，避免旧路径对每个 query token 重复 gather 重打包；后续若 Core 侧支持双缓冲直接 staging，可进一步省去这一步 split 拷贝。</li>
+    <li><strong><code>L793-L800</code> 干净回退兜底</strong>：仅当 <code>staged.shape[1] % 16 != 0</code>（小块）、BF16 纯 NoPE（<code>qk_rope_head_dim == 0</code>）或图捕获等极端情形时，才回退到原有的物理行展平 + <code>_attention_physical</code>。</li>
+    <li><strong><code>L805-L806</code> PCP 尾部补零还原</strong>：因 <code>_run_paged_prefill</code> 仅计算前 <code>num_prefill_tokens</code> 个真实 token，返回前自动在尾部补零，严格恢复与输入 <code>ql_nope</code> 一致的张量长度。</li>
+  </ul>
+
+  <h3>3.4 CPU 单元测试矩阵（双 vLLM Core CI 全绿：<code>v0.34.0</code> &amp; <code>c410543</code>）</h3>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>单测文件与用例名</th><th>核心输入与参数化维度</th><th>验证的边界与关键断言</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>test_hisparse_foundation_cpu.py</code><br><code>test_indexer_page_alignment_preserves_input_specs</code></td>
+          <td><strong>原有用例完整保留</strong>（<code>c8 ∈ [True, False]</code>，验证既有 Indexer 对齐契约）</td>
+          <td>确保 C8 / 非 C8 Indexer 原有对齐语义与输入对象不可变性零破坏。</td>
+        </tr>
+        <tr>
+          <td><code>test_hisparse_foundation_cpu.py</code><br><code>test_c8_subpage_alignment_rules</code></td>
+          <td>覆盖 <code>c8_indexer</code>、<code>non_sparse</code>、<code>sparse_none</code>、<code>sparse_mul8</code>、<code>sparse_mul32</code>、<code>sparse_int</code>、<code>sparse_8</code>、<code>sparse_24</code>、<code>resident_*</code>、<code>hot_*</code> 及 <code>packed_row_bytes=None</code></td>
+          <td>断言仅 <code>block_size % 16 == 0</code> 的 C8 稀疏 MLA Spec 获得 <code>MultipleOf(16)</code>（且 <code>MultipleOf(32)</code> 不降级），非稀疏 / <code>block_size=8,24</code> / <code>packed_row_bytes=None</code> 保持原对象不变，派生 Resident/Hot 保持 1-row <code>C8_ROW_BYTES</code> 对齐。</td>
+        </tr>
+        <tr>
+          <td><code>test_hisparse_foundation_cpu.py</code><br><code>test_c8_subpage_alignment_planner_allocation_chain</code></td>
+          <td>跑通真实 Core 规划链 <code>resolve → align → groups → config</code>：覆盖 <code>22L</code> / <code>21L</code> C8 (<code>bs=128</code>) 与非 16 倍 <code>block_size=24</code> (<code>22L</code>)</td>
+          <td>双 Core 自适应断言：<code>c410543</code> 下 22L→<code>576</code> 行 (<code>gcd=64</code>)、21L→<code>544</code> 行 (<code>gcd=32</code>)、<code>bs=24</code>→<code>104</code> 行；<code>v0.34.0</code> 下 22L/21L→<code>640</code> 行 (<code>gcd=128</code>)、<code>bs=24</code>→<code>120</code> 行；同时验证 Host tensor 步长始终为无填充 <code>128 × 656</code>。<br><strong>隔离夹具（<code>registered_kv_cache_specs</code>, L730-L745）</strong>：在注册 Core / Ascend <code>KVCacheSpec</code> 前快照 <code>kv_cache_spec_registry._REGISTRY_KVCACHESPEC_LIST</code> 与 <code>_REGISTRY_ROLE_MANAGERS</code>，退出时通过原地 <code>.clear()</code> + <code>.update()</code> 还原（沿用 <code>test_scheduler_integration.py</code> 模式，兼顾持有全局字典引用的调用方，避免跨用例污染全局注册表）。</td>
+        </tr>
+        <tr>
+          <td><code>test_hisparse_pcp_cpu.py</code><br><code>test_c8_resident_prefill_handles_hma_stride_and_pcp_padding</code></td>
+          <td>参数化 <code>stride_rows ∈ [128, 256, 576, 544, 528, 568]</code>；混部（1 decode + 1 prefill）+ PCP 尾部 padding + 非零 <code>offset_rows=16</code></td>
+          <td>对 <code>gcd % 16 == 0</code> 的 5 组步长断言零拷贝（<code>storage.data_ptr() == cache_view.data_ptr()</code>）、<code>pa_block_size</code> 视图 shape、<code>sub_pages</code> 页表展开、<code>q_ends=[2]</code> / <code>k_lens=[20]</code> 与切片长度；对 <code>568</code>（<code>gcd=8</code>）断言返回 <code>None</code> 且未调用 <code>PA_BSND</code>。</td>
+        </tr>
+        <tr>
+          <td><code>test_hisparse_pcp_cpu.py</code><br><code>test_c8_resident_prefill_degrades_on_invalid_cache_view</code></td>
+          <td>参数化 <code>case ∈ ["empty", "bad_shape", "unaligned_stride"]</code></td>
+          <td>验证 <code>c8_storage_view</code> 抛出 <code>ValueError</code> 时 <code>_try_c8_resident_prefill</code> 干净降级返回 <code>None</code>，不抛异常、不误调 <code>PA_BSND</code>。</td>
+        </tr>
+        <tr>
+          <td><code>test_hisparse_pcp_cpu.py</code><br><code>test_c8_staged_prefill_routes_pa_bsnd_and_tnd_fallback</code></td>
+          <td>参数化 <code>(True, 568, 128, 0, fp8, True)</code>、<code>(False, 576, 128, 1, int8, True)</code>、<code>(False, 8, 8, 0, int8, False)</code></td>
+          <td>验证未对齐全常驻（<code>568</code>）与非全常驻混部（<code>576</code>）均走零拷贝 Staged <code>PA_BSND</code> 并完成 PCP 尾部补零；<code>block_size=8</code> 则正确回退 <code>_attention_physical</code>。</td>
+        </tr>
+        <tr>
+          <td><code>test_hisparse_pcp_cpu.py</code><br><code>test_bf16_staged_prefill_reuses_paged_sfa_with_pcp_padding</code></td>
+          <td>参数化 <code>(rope_dim=4, expect_paged=True)</code> 与 <code>(rope_dim=0, expect_paged=False)</code>，含 PCP padding</td>
+          <td>验证含 RoPE 时跳过 <code>_attention_physical</code>，以连续 <code>(latent, rope)</code> + <code>staged_table</code> 复用父类分页 SFA 并补零恢复 shape；<code>rope_dim=0</code>（纯 NoPE）正确回退 <code>_attention_physical</code>。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ==================== SECTION 04 ==================== -->
+<section class="chapter" id="c4">
+  <span class="num">SECTION 04</span>
+  <h2>四路径机制对比与 8 卡 Ascend A5 完整实测</h2>
+  <p>引入 16 行子页 <code>PA_BSND</code> 与统一 staged 路由后，HiSparse 的 Prefill 形成清晰的四层阶梯：优先零拷贝直读 Resident，其次以零额外拷贝 / 单次 split 复用 staged <code>PA_BSND</code>，仅在硬件不支持的小块或无 RoPE 场景才回退 <code>_attention_physical</code>。</p>
+
+  <h3>4.1 四条 Prefill 执行路径机制对比</h3>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>执行路径</th><th>触发条件</th><th>显存与拷贝开销</th><th>索引与算子路径</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>① Resident C8 子页 <code>PA_BSND</code></strong><br><span class="badge">最优零拷贝</span></td>
+          <td>C8 模式 + 全页常驻 + <code>gcd(stride_rows, block) % 16 == 0</code> + 非图捕获</td>
+          <td><strong>零临时 <code>staged</code> 分配、零 D2D/H2D 拷贝</strong>；仅 <code>flat_view.view</code> 零拷贝重塑</td>
+          <td>页表缩放展开 <code>(table × page_stride) + [0..sub_pages-1]</code> → 原生 <code>PA_BSND</code>（零 <code>argsort</code>）</td>
+        </tr>
+        <tr>
+          <td><strong>② Staged C8 <code>PA_BSND</code></strong><br><span class="badge">C8 缺页 / 未对齐快路径</span></td>
+          <td>C8 模式未命中 ①（存在 Host 缺页或 <code>gcd % 16 != 0</code>）且 <code>staged.shape[1] % 16 == 0</code></td>
+          <td><code>stage_prefill_rows</code> 分配临时缓冲（缺页 H2D / 常驻页 D2D）；<strong>进入 <code>PA_BSND</code> 零额外拷贝</strong>（<code>staged.unsqueeze(2)</code>）</td>
+          <td>直接透传 <code>staged_table</code> → 原生 <code>PA_BSND</code>（跳过 <code>[T, K]</code> 物理行映射与 <code>TND</code> <code>argsort</code>）</td>
+        </tr>
+        <tr>
+          <td><strong>③ Staged BF16 <code>PA_BSND</code></strong><br><span class="badge">BF16 主路径</span></td>
+          <td>非 C8（BF16）+ <code>qk_rope_head_dim &gt; 0</code> + <code>staged.shape[1] % 16 == 0</code> + 非图捕获</td>
+          <td><code>stage_prefill_rows</code> 后对唯一 staged 页一次性 <code>split(latent, rope).contiguous()</code></td>
+          <td>直接透传 <code>staged_table</code> → 父类分页 SFA（彻底跳过全批 <code>[T, K]</code> int64 解析与逐 token 重打包）</td>
+        </tr>
+        <tr>
+          <td><strong>④ <code>_attention_physical</code> 回退</strong><br><span class="badge warm">兜底路径</span></td>
+          <td><code>staged.shape[1] % 16 != 0</code>（如 <code>block_size=8</code>）、BF16 纯 NoPE（<code>qk_rope_head_dim == 0</code>）或图捕获</td>
+          <td><code>stage_prefill_rows</code> + 全批 <code>[T, K]</code> int64 索引解析（高并发长序列瞬时显存尖峰较大）</td>
+          <td>BF16 分块 gather 重打包 / C8 <code>TND</code> 路径（含 <code>compact_c8_indices</code> <code>argsort</code>）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>4.2 8 卡 Ascend A5 FP8 C8 HiSparse 实测（<code>TP4×PCP2×EP8</code>，22 层 FP8 Indexer，<code>block_size=128</code>）</h3>
+  <div class="grid-3">
+    <div class="mini-card">
+      <h4><span class="badge">精度验收</span>36/36 Bit-Exact</h4>
+      <p>全部 <strong>36/36</strong> greedy 解码输出 <strong>SHA-256 bit-exact</strong> 完全一致，零精度漂移。</p>
+    </div>
+    <div class="mini-card">
+      <h4><span class="badge">容量挽回</span>+11.1% GPU Blocks</h4>
+      <p><code>576</code> vs 旧 <code>640</code> rows/block 挽回 <strong>+11.1% GPU blocks</strong>（最大并发 <strong>9.52x</strong> vs <code>8.59x</code>）；较 1-row <code>568</code> 仅 <code>+1.41%</code> stride（<code>-1.39%</code> blocks），Peak HBM 持平 <code>~80.6 GB</code>/卡。</p>
+    </div>
+    <div class="mini-card">
+      <h4><span class="badge">vs 1-row TND</span>TTFT 最高 -23.5%</h4>
+      <p>相对 1-row <code>TND</code> 基线：Mean TTFT <strong>-9.80% / -14.11% / -19.54%</strong>，Max TTFT <strong>-10.12% / -18.69% / -23.53%</strong>，Output TPS <strong>+8.86% / +8.11% / +10.53%</strong>。</p>
+    </div>
+  </div>
+
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>压测用例</th>
+          <th>指标</th>
+          <th>1-row 暂存<br><code>stage + PA_BSND</code></th>
+          <th>最终 <code>457adecbb</code><br>零拷贝子页 <code>PA_BSND</code> (576 行)</th>
+          <th>零拷贝 vs 1-row 暂存<br>（纯零拷贝净收益）</th>
+          <th>零拷贝 vs 1-row <code>TND</code><br>（相对旧基线总收益）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>32K / 128, C=1</code></strong></td>
+          <td>Mean TTFT<br>Max TTFT<br>Output TPS</td>
+          <td><code>4.781 s</code><br>—<br><code>21.68 tok/s</code></td>
+          <td><strong><code>4.501 s</code></strong><br>—<br><strong><code>22.86 tok/s</code></strong></td>
+          <td><strong><code>-5.85%</code></strong><br>—<br><strong><code>+5.44%</code></strong></td>
+          <td><strong><code>-9.80%</code></strong><br><strong><code>-10.12%</code></strong><br><strong><code>+8.86%</code></strong></td>
+        </tr>
+        <tr>
+          <td><strong><code>24K / 4K, C=8</code></strong></td>
+          <td>Mean TTFT<br>Max TTFT<br>Output TPS</td>
+          <td><code>17.053 s</code><br><code>29.108 s</code><br><code>443.46 tok/s</code></td>
+          <td><strong><code>15.924 s</code></strong><br><strong><code>27.088 s</code></strong><br><strong><code>453.58 tok/s</code></strong></td>
+          <td><strong><code>-6.62%</code></strong><br><strong><code>-6.94%</code></strong><br><strong><code>+2.28%</code></strong></td>
+          <td><strong><code>-14.11%</code></strong><br><strong><code>-18.69%</code></strong><br><strong><code>+8.11%</code></strong></td>
+        </tr>
+        <tr>
+          <td><strong><code>32K / 8K, C=16</code></strong></td>
+          <td>Mean TTFT<br>Max TTFT<br>Output TPS</td>
+          <td><code>42.833 s</code><br><code>79.465 s</code><br><code>639.45 tok/s</code></td>
+          <td><strong><code>40.719 s</code></strong><br><strong><code>76.894 s</code></strong><br><strong><code>642.92 tok/s</code></strong></td>
+          <td><strong><code>-4.94%</code></strong><br><strong><code>-3.24%</code></strong><br><strong><code>+0.54%</code></strong></td>
+          <td><strong><code>-19.54%</code></strong><br><strong><code>-23.53%</code></strong><br><strong><code>+10.53%</code></strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>4.3 8 卡 Ascend A5 BF16 Staged <code>PA_BSND</code> vs <code>_attention_physical</code> 实测（<code>TP4×PCP2</code>，<code>topk=2048</code>）</h3>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>压测用例 / 显存指标</th><th>旧回退路径（<code>_attention_physical</code>）</th><th>本 PR 统一 Staged <code>PA_BSND</code></th><th>收益与原因</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong><code>4×32K</code> Mean TTFT</strong></td>
+          <td><code>23.78 s</code>（慢 <code>+55%</code>，TPS <code>-35%</code>）</td>
+          <td><strong><code>15.30 s</code></strong></td>
+          <td><strong>TTFT 降低 -35.7%</strong>：跳过全批 <code>[T, K]</code> int64 索引解析与逐 token 分块 gather</td>
+        </tr>
+        <tr>
+          <td><strong><code>1×70K</code> TTFT</strong></td>
+          <td><code>47.03 s</code>（慢 <code>+245%</code>）</td>
+          <td><strong><code>13.63 s</code></strong></td>
+          <td><strong>TTFT 降低 -71.0%</strong>：超长序列下一次性 paged split 优势大幅放大</td>
+        </tr>
+        <tr>
+          <td><strong><code>max_memory_allocated</code></strong></td>
+          <td><code>69,614.42 MiB</code></td>
+          <td><strong><code>69,614.39 MiB</code></strong></td>
+          <td>稳态峰值分配持平（<code>-0.03 MiB</code>）</td>
+        </tr>
+        <tr>
+          <td><strong><code>max_memory_reserved</code></strong></td>
+          <td><code>69,884 MiB</code></td>
+          <td><strong><code>69,824 MiB</code></strong></td>
+          <td><strong>反降 60 MiB</strong>：旧路径未分块 <code>[T, K]</code> int64 索引解析瞬时多占约 <code>416 MiB</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note">
+    <strong>4.4 实测边界说明（严格区分对照口径）</strong>
+    <ul style="margin:8px 0 0">
+      <li>以上 8 卡 Ascend A5 数据均为<strong>开启 HiSparse 后的路径内实测对照</strong>（C8 零拷贝子页 <code>PA_BSND</code> vs 1-row 暂存 <code>PA_BSND</code> / 1-row <code>TND</code>；BF16 Staged <code>PA_BSND</code> vs <code>_attention_physical</code>）。</li>
+      <li>「<strong>非 C8（BF16）场景 HiSparse 开/关对比</strong>」与「<strong><code>457adecbb</code> 在 Ascend A3 实机运行 PCP</strong>」未在本批数据中混用，需按各自环境单独上机实测。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ==================== SECTION 05 ==================== -->
+<section class="chapter" id="c5">
+  <span class="num">SECTION 05</span>
+  <h2>延伸理解：<code>HostMirrorConnector</code> 步内 <code>draft defer</code> 与 Prefill D2H 尾巴</h2>
+  <p>打通 16 行子页零拷贝 <code>PA_BSND</code> 后，注意力算子侧的瓶颈已经消除；若在单并发长输入（如 <code>32K/128, C=1</code>）下进一步对照关闭 HiSparse 的纯端到端 TTFT，剩余的固定延迟差主要来自 <strong><code>HostMirrorConnector</code> 在 Prefill 步末同步等待 D2H 镜像尾巴</strong>：</p>
+  <ul>
+    <li><strong>层间全程异步掩盖</strong>：各层写完 Resident 后立即提交 <code>submit_layer_mirror</code>，由独立 DMA / CopyStream 在后台把 KV 镜像写回 CPU Host Source，与后续层 NPU 计算并行重叠。</li>
+    <li><strong>步末同步防止跨步写花</strong>：由于 Scheduler 在相邻两步（chunk）之间可能释放、驱逐或重分配物理块，所有在途 D2H 必须在 <code>finalize_step()</code> 之前完成同步落盘，不能放任跨步悬空异步。</li>
+    <li><strong>步内 <code>draft defer</code> 仅对纯 Decode 生效</strong>：<code>host_mirror.py</code> 显式限定仅在 <code>not input_batch.has_prefill</code> 且无 padding 时，才把 D2H 同步推迟到 MTP / Draft 投机层计算之后（将 Decode 的少量 D2H 藏进 Draft 计算时间）。在 Ascend A5 <code>TP4×PCP2</code> 这类高算力、单卡 Prefill D2H 流量较大的配置下，末层算完时 DMA 队列往往仍残留约 <code>1.2~1.3 s</code> 的镜像尾巴，需在 <code>finish_forward()</code> 处等待落盘——这属于 HiSparse 异步镜像的架构边界，后续需在独立专题中推进优化，不在本 Bugfix PR 范围内。</li>
+  </ul>
+</section>
+
+<footer>PR <code>#22716</code> 图解与源码精讲 · 最终提交 <code>457adecbb</code>（base <code>13fea4411</code>，<code>4 files, +564/-58</code>，CI 全绿）· 依据逐字核验源码与 8 卡 Ascend A5 实测结果整理，离线单文件可独立浏览。</footer>
+</main>
+</div>
+
+<script>
+const toggle=document.getElementById('toggle-evidence');
+if(toggle)toggle.addEventListener('click',()=>{
+  const open=toggle.getAttribute('aria-expanded')!=='true';
+  document.querySelectorAll('details.evidence').forEach(x=>x.open=open);
+  toggle.setAttribute('aria-expanded',String(open));
+  toggle.textContent=open?'折叠全部源码':'展开全部源码';
+});
+document.getElementById('print-page')?.addEventListener('click',()=>window.print());
+const links=[...document.querySelectorAll('.toc a')];
+const observer=new IntersectionObserver(entries=>{
+  for(const e of entries)if(e.isIntersecting)links.forEach(a=>a.classList.toggle('active',a.hash==='#'+e.target.id));
+},{rootMargin:'-5% 0px -80% 0px'});
+document.querySelectorAll('.chapter').forEach(s=>observer.observe(s));
+window.addEventListener('scroll',()=>{
+  const total=document.documentElement.scrollHeight-innerHeight;
+  document.getElementById('progress').style.width=(total>0?scrollY/total*100:0)+'%';
+},{passive:true});
+</script>
+</body></html>

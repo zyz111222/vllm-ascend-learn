@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PR 实战拆解馆 · vLLM-Ascend 第一性原理学习手册</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-soft: #f1f5f9;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --muted: #64748b;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --emerald: #047857;
+    --emerald-soft: #ecfdf5;
+    --emerald-border: #a7f3d0;
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --amber-border: #fde68a;
+    --violet: #6d28d9;
+    --violet-soft: #f5f3ff;
+    --violet-border: #ddd6fe;
+    --radius: 14px;
+    --shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    line-height: 1.65;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* Top Global Bar */
+  .topbar {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1180px; margin: 0 auto;
+    padding: 12px 24px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .brand-row { display: flex; align-items: center; gap: 10px; }
+  .back-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 8px;
+    background: #1e3a8a; color: #fff; font-weight: 600; font-size: 13px;
+    text-decoration: none; transition: background .15s ease;
+  }
+  .back-btn:hover { background: #1d4ed8; text-decoration: none; }
+  .brand-title { font-weight: 750; font-size: 16px; color: var(--ink); letter-spacing: -0.01em; }
+  .top-links { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+  .top-links a {
+    padding: 5px 11px; border-radius: 8px;
+    background: var(--surface-soft); color: var(--ink-2);
+    border: 1px solid var(--border); font-weight: 500;
+  }
+  .top-links a:hover { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); text-decoration: none; }
+
+  .container { max-width: 1180px; margin: 0 auto; padding: 32px 24px 72px; }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(135deg, #ffffff 0%, #eff6ff 60%, #f5f3ff 100%);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 32px 34px;
+    box-shadow: var(--shadow);
+    margin-bottom: 28px;
+  }
+  .hero-kicker {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--accent); background: #fff; border: 1px solid var(--accent-border);
+    padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
+  }
+  .hero h1 { margin: 0 0 10px; font-size: 28px; line-height: 1.25; letter-spacing: -0.02em; }
+  .hero p { margin: 0; color: var(--ink-2); max-width: 820px; font-size: 15px; }
+  .hero-stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px; margin-top: 22px;
+  }
+  .stat-box {
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 15px;
+  }
+  .stat-val { font-size: 20px; font-weight: 800; color: var(--ink); }
+  .stat-lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  /* Filter Pills */
+  .section-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; margin: 30px 0 16px;
+  }
+  .section-head h2 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+  .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+  .filter-btn {
+    cursor: pointer; border: 1px solid var(--border-strong);
+    background: var(--surface); color: var(--ink-2);
+    padding: 6px 13px; border-radius: 999px;
+    font-size: 13px; font-weight: 600; transition: all .15s ease;
+  }
+  .filter-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .filter-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+  /* PR Cards */
+  .pr-grid { display: grid; grid-template-columns: 1fr; gap: 18px; }
+  .pr-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+    box-shadow: var(--shadow);
+    transition: border-color .15s ease, transform .15s ease;
+  }
+  .pr-card:hover { border-color: var(--accent-border); transform: translateY(-1px); }
+  .pr-card.hidden { display: none; }
+  .pr-top {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 10px;
+  }
+  .pr-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .badge {
+    font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .badge-id { background: #0f172a; color: #fff; }
+  .badge-blue { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+  .badge-green { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }
+  .badge-amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+  .badge-violet { background: var(--violet-soft); color: var(--violet); border-color: var(--violet-border); }
+  .commit-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; color: var(--muted); background: var(--surface-soft);
+    padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border);
+  }
+  .pr-title { margin: 0 0 8px; font-size: 18px; line-height: 1.35; }
+  .pr-title a { color: var(--ink); }
+  .pr-title a:hover { color: var(--accent); text-decoration: none; }
+  .pr-desc { margin: 0 0 14px; font-size: 14px; color: var(--ink-2); }
+
+  .metrics-row {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px; margin-bottom: 16px;
+  }
+  .metric {
+    background: var(--surface-soft); border: 1px solid var(--border);
+    border-radius: 10px; padding: 9px 12px;
+  }
+  .metric strong { display: block; font-size: 15px; color: var(--emerald); }
+  .metric span { font-size: 12px; color: var(--muted); }
+
+  .pr-footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; padding-top: 14px; border-top: 1px solid var(--border);
+  }
+  .knowledge-links { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12.5px; }
+  .knowledge-links span.lbl { color: var(--muted); font-weight: 600; }
+  .k-pill {
+    display: inline-flex; align-items: center;
+    padding: 3px 10px; border-radius: 999px;
+    background: var(--surface-soft); color: var(--ink-2);
+    border: 1px solid var(--border); font-weight: 600;
+  }
+  .k-pill:hover { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); text-decoration: none; }
+  .pr-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn-primary {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 7px 14px; border-radius: 9px;
+    background: var(--accent); color: #fff; font-weight: 600; font-size: 13px;
+  }
+  .btn-primary:hover { background: #1e40af; text-decoration: none; }
+  .btn-ghost {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 7px 12px; border-radius: 9px;
+    background: var(--surface); color: var(--ink-2); font-weight: 600; font-size: 13px;
+    border: 1px solid var(--border-strong);
+  }
+  .btn-ghost:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+
+  /* Topic Cards */
+  .topic-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px;
+  }
+  .topic-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 20px 22px; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+  }
+  .topic-card h3 { margin: 8px 0 6px; font-size: 17px; }
+  .topic-card p { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+
+  /* Mapping Matrix */
+  .matrix-wrap {
+    overflow-x: auto; background: var(--surface);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { padding: 12px 14px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { background: var(--surface-soft); color: var(--ink-2); font-weight: 700; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+
+  footer {
+    margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border);
+    color: var(--muted); font-size: 13px;
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px;
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-row">
+      <a class="back-btn" href="../index.html">← 学习总门户</a>
+      <span class="brand-title">PR 实战拆解馆 · vLLM-Ascend</span>
+    </div>
+    <nav class="top-links" aria-label="快捷切换">
+      <a href="#pr-list">5 篇 PR 实战</a>
+      <a href="#topics">3 篇深度专题</a>
+      <a href="#matrix">知识点反向映射</a>
+      <a href="../wiki/index.html">Inference Wiki 14章</a>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+  <section class="hero">
+    <span class="hero-kicker">REAL-WORLD ENGINEERING · 100% OFFLINE FILE:// READY</span>
+    <h1>把 vLLM-Ascend 核心原理落到真实 PR 与 NPU 实测</h1>
+    <p>
+      本馆收录个人已完成的 <strong>5 篇真实 PR 全景拆解</strong>（来源 <code>zyz111222/pr</code> 与 <code>zyz111222/hisparse-design-notes</code>）以及 <strong>3 篇 HiSparse / PCP 机制专题</strong>。
+      每篇均保留源码级 Diff 批注、SVG 数据流/时序图与 Atlas A5 硬件实测收益，并与本站第一性原理模块和 Inference Wiki 双向打通——学完原理直接看实战，排查 PR 随时回查机制。
+    </p>
+    <div class="hero-stats">
+      <div class="stat-box">
+        <div class="stat-val">5 篇 PR</div>
+        <div class="stat-lbl">#23346 · #22872 · #23855 · #22716 · #21892</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val">3 篇专题</div>
+        <div class="stat-lbl">HiSparse 本体 · PCP 原生 · 组合架构</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val">4 大优化域</div>
+        <div class="stat-lbl">多流门控 · W4A8MXFP/Prefill · 稀疏KV · PCP</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val">0 外部依赖</div>
+        <div class="stat-lbl">纯静态 HTML/SVG，本地双击 file:// 零报错</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="pr-list">
+    <div class="section-head">
+      <h2>实战 PR 全景拆解（按优化域筛选）</h2>
+      <div class="filter-bar" role="tablist" aria-label="按模块筛选 PR">
+        <button class="filter-btn active" data-filter="all">全部 (5)</button>
+        <button class="filter-btn" data-filter="stream">图与多流重叠 (1)</button>
+        <button class="filter-btn" data-filter="quant">并行 / 量化 / Prefill (2)</button>
+        <button class="filter-btn" data-filter="hisparse">稀疏 KV / HiSparse (3)</button>
+      </div>
+    </div>
+
+    <div class="pr-grid">
+      <!-- PR #23346 -->
+      <article class="pr-card" data-tags="stream">
+        <div class="pr-top">
+          <div class="pr-badges">
+            <span class="badge badge-id">PR #23346</span>
+            <span class="badge badge-blue">多流重叠动态门控</span>
+            <span class="badge badge-amber">DSA Indexer BugFix</span>
+            <span class="badge badge-green">Atlas A5 (950DT)</span>
+          </div>
+          <span class="commit-pill">commit 0a0348f38 · 7 源码 (+102/-27)</span>
+        </div>
+        <h3 class="pr-title"><a href="pr-23346/index.html">Ascend A5 小批量 Eager 多流重叠动态门控与 DeepSeek-V4.1 Indexer 开关修复</a></h3>
+        <p class="pr-desc">
+          解决 A5 纯 Eager 小批量（跨 DP ≤ 512 tokens，如 DeepSeek-V4.1 bounded replay 尾段 L20–L39）因 Host 切流与跨流事件同步导致的 Device Idle 气泡反噬，以及 <code>AscendDSAV41Impl</code> Indexer 忽略 <code>multistream_dsv4_dsa_overlap=False</code> 的配置缺陷。引入 <code>HardwareProfile</code> 硬件隔离阈值、8 级 DP-safe 短路门控与三处 <code>aclgraph_capture_scope()</code>。
+        </p>
+        <div class="metrics-row">
+          <div class="metric"><strong>稳态 QPS +4.47%</strong><span>8×A5 950DT（整体 +5.10%）</span></div>
+          <div class="metric"><strong>Replay 尾段 -18.1%</strong><span>L20–L39: 181.7 → 148.8 ms</span></div>
+          <div class="metric"><strong>Device Idle -28.2%</strong><span>气泡 110.1 → 79.1 ms</span></div>
+          <div class="metric"><strong>6/6 Bit-Exact · 0 GiB</strong><span>ACLGraph 与非 A5 零回归</span></div>
+        </div>
+        <div class="pr-footer">
+          <div class="knowledge-links">
+            <span class="lbl">对应原理：</span>
+            <a class="k-pill" href="../modules/features-graph-stream.html">图与多流重叠模块</a>
+            <a class="k-pill" href="../modules/operators-attention.html">Attention / DSA Indexer</a>
+            <a class="k-pill" href="../wiki/graph-mode.html">Wiki · 图模式</a>
+          </div>
+          <div class="pr-actions">
+            <a class="btn-primary" href="pr-23346/index.html">打开全景拆解 →</a>
+            <a class="btn-ghost" href="https://github.com/vllm-project/vllm-ascend/pull/23346" target="_blank" rel="noopener">上游 PR ↗</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- PR #22872 -->
+      <article class="pr-card" data-tags="quant">
+        <div class="pr-top">
+          <div class="pr-badges">
+            <span class="badge badge-id">PR #22872</span>
+            <span class="badge badge-violet">W4A8MXFP 量化</span>
+            <span class="badge badge-blue">PCP=4 Prefill 优化</span>
+            <span class="badge badge-green">异步 AllGather + 预路由</span>
+          </div>
+          <span class="commit-pill">commit f326e505e · 6 源码 (+197/-69)</span>
+        </div>
+        <h3 class="pr-title"><a href="pr-22872/index.html">DeepSeek-V4 (W4A8MXFP / PCP=4) Prefill 端到端性能优化全景拆解</a></h3>
+        <p class="pr-desc">
+          围绕 Atlas A5 长序列 Prefill 链路实施三大手术：提前异步发起 O-Proj 权重 AllGather（阻塞 130/301 → 0/301）、消除 <code>o_proj_input</code> 冗余清零与零拷贝直通（释放约 320 MiB 缓冲），以及将原生 dtype AG + 通用本地预路由 TopK 扩展至 <code>QuantType.W4A8MXFP</code>（<code>DynamicMXQuantScaleAlg.CEIL</code> 精度严格对齐）。
+        </p>
+        <div class="metrics-row">
+          <div class="metric"><strong>20K Prefill -9.24%</strong><span>950PR E2E 吞吐 +10.18%</span></div>
+          <div class="metric"><strong>131K Prefill -8.50%</strong><span>950PR E2E 吞吐 +9.29%</span></div>
+          <div class="metric"><strong>0.000e+00 Bit-Exact</strong><span>W4A8MXFP CEIL 零误差</span></div>
+          <div class="metric"><strong>100% Diff Cov</strong><span>287 UT + 266 Regression</span></div>
+        </div>
+        <div class="pr-footer">
+          <div class="knowledge-links">
+            <span class="lbl">对应原理：</span>
+            <a class="k-pill" href="../modules/features-parallel-quant.html">并行与量化模块</a>
+            <a class="k-pill" href="../modules/operators-moe.html">FusedMoE 通算模块</a>
+            <a class="k-pill" href="../wiki/quantization.html">Wiki · 量化推理</a>
+          </div>
+          <div class="pr-actions">
+            <a class="btn-primary" href="pr-22872/index.html">打开全景拆解 →</a>
+            <a class="btn-ghost" href="https://github.com/vllm-project/vllm-ascend/pull/22872" target="_blank" rel="noopener">上游 PR ↗</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- PR #23855 -->
+      <article class="pr-card" data-tags="hisparse">
+        <div class="pr-top">
+          <div class="pr-badges">
+            <span class="badge badge-id">PR #23855</span>
+            <span class="badge badge-violet">HiSparse 独立适配</span>
+            <span class="badge badge-green">DeepSeek-V4.1 · 8×A5</span>
+            <span class="badge badge-amber">零 Core Monkey-Patch</span>
+          </div>
+          <span class="commit-pill">commit b1b65f0c1 · 5 章 · 1 架构图</span>
+        </div>
+        <h3 class="pr-title"><a href="pr-23855/index.html">DeepSeek-V4.1 HiSparse 独立适配与动态 SWA 打包性能突破</a></h3>
+        <p class="pr-desc">
+          在锁定 vLLM Core（<code>c410543d</code>）的前提下，不打任何 Core monkey-patch 完成 DeepSeek-V4.1 HiSparse 独立适配；通过 Ring 单层拆分 + BLHNC 对齐动态 SWA 打包，彻底消除混合注意力（HMA）引起的 KV 块膨胀，大幅拉高 262K 超长上下文稳态并发。
+        </p>
+        <div class="metrics-row">
+          <div class="metric"><strong>262K 并发翻倍</strong><span>3.29x → 6.69x (8×A5 实测)</span></div>
+          <div class="metric"><strong>TTFT -43.0%</strong><span>长上下文首字时延大降</span></div>
+          <div class="metric"><strong>out_tps +18.8%</strong><span>Decode 吞吐显著抬升</span></div>
+          <div class="metric"><strong>TPOT -9.8%</strong><span>稳态逐 Token 时延收紧</span></div>
+        </div>
+        <div class="pr-footer">
+          <div class="knowledge-links">
+            <span class="lbl">对应原理：</span>
+            <a class="k-pill" href="../modules/operators-attention.html">Attention / HiSparse 模块</a>
+            <a class="k-pill" href="topics/hisparse.html">专题 · HiSparse 本体</a>
+            <a class="k-pill" href="../wiki/sparse-offload.html">Wiki · 稀疏卸载</a>
+          </div>
+          <div class="pr-actions">
+            <a class="btn-primary" href="pr-23855/index.html">打开设计走读 →</a>
+            <a class="btn-ghost" href="https://github.com/vllm-project/vllm-ascend/pull/23855" target="_blank" rel="noopener">上游 PR ↗</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- PR #22716 -->
+      <article class="pr-card" data-tags="hisparse">
+        <div class="pr-top">
+          <div class="pr-badges">
+            <span class="badge badge-id">PR #22716</span>
+            <span class="badge badge-amber">子页 PA_BSND</span>
+            <span class="badge badge-blue">PCP Padding &amp; Staged Prefill</span>
+            <span class="badge badge-green">BugFix / 显存回收</span>
+          </div>
+          <span class="commit-pill">commit 457adecbb · 5 章 · 2 图</span>
+        </div>
+        <h3 class="pr-title"><a href="pr-22716/index.html">16-Row 子页 PA_BSND 与统一 Staged Prefill / PCP Padding 修复走读</a></h3>
+        <p class="pr-desc">
+          拆解 <code>MultipleOf(16)</code> 子页对齐与 <code>gcd(576, 128) = 64</code> 零拷贝重解释原理，解决 128-row 整页带来的 GPU KV Block 浪费；完整推演混批与 PCP padding 边界、统一 C8/BF16 Staged PA_BSND 与双 Core 规划器 UT。
+        </p>
+        <div class="metrics-row">
+          <div class="metric"><strong>挽回 +11.1% GPU Blocks</strong><span>相对 128-row 整页布局</span></div>
+          <div class="metric"><strong>并发能力 9.52x</strong><span>子页细粒度复用增益</span></div>
+          <div class="metric"><strong>零拷贝重解释</strong><span>gcd(576, 128)=64 排布速查</span></div>
+          <div class="metric"><strong>C8 / BF16 统一</strong><span>Staged PA_BSND 混批打通</span></div>
+        </div>
+        <div class="pr-footer">
+          <div class="knowledge-links">
+            <span class="lbl">对应原理：</span>
+            <a class="k-pill" href="../modules/operators-attention.html">Attention / 子页打包</a>
+            <a class="k-pill" href="topics/hisparse.html">专题 · HiSparse 本体</a>
+            <a class="k-pill" href="../wiki/kv-cache-layouts.html">Wiki · KV 缓存布局</a>
+          </div>
+          <div class="pr-actions">
+            <a class="btn-primary" href="pr-22716/index.html">打开代码走读 →</a>
+            <a class="btn-ghost" href="https://github.com/vllm-project/vllm-ascend/pull/22716" target="_blank" rel="noopener">上游 PR ↗</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- PR #21892 -->
+      <article class="pr-card" data-tags="hisparse quant">
+        <div class="pr-top">
+          <div class="pr-badges">
+            <span class="badge badge-id">PR #21892</span>
+            <span class="badge badge-blue">PCP × HiSparse 融合</span>
+            <span class="badge badge-violet">14 张图 · 12 章全景</span>
+          </div>
+          <span class="commit-pill">commit 0cfbf72e · 13 非 UT 文件</span>
+        </div>
+        <h3 class="pr-title"><a href="pr-21892/index.html">PCP × HiSparse 首个合入 PR 图解设计：初始化、双行布局、KV 通信与完整时序</a></h3>
+        <p class="pr-desc">
+          用 14 张图和 12 个章节，从第一性原理串起 Prefill PCP + Replicated Decode 联合 HiSparse 的对象职责、严格支持门禁、查询/写入两种行布局、KV 跨 rank 通信、命中换入、Graph/MTP 边界以及混部与 PD 契约。
+        </p>
+        <div class="metrics-row">
+          <div class="metric"><strong>14 张源码级架构图</strong><span>覆盖 12 完整生命周期阶段</span></div>
+          <div class="metric"><strong>双行布局推演</strong><span>局部 query vs 全局控制面</span></div>
+          <div class="metric"><strong>完整边界标定</strong><span>Graph / MTP / 混部 / PD</span></div>
+          <div class="metric"><strong>13 文件 Diff 附录</strong><span>固定 0cfbf72e 逐段可核对</span></div>
+        </div>
+        <div class="pr-footer">
+          <div class="knowledge-links">
+            <span class="lbl">对应原理：</span>
+            <a class="k-pill" href="../modules/features-parallel-quant.html">并行与 PCP 模块</a>
+            <a class="k-pill" href="topics/hisparse-pcp.html">专题 · HiSparse + PCP</a>
+            <a class="k-pill" href="../wiki/context-parallel.html">Wiki · 上下文并行</a>
+          </div>
+          <div class="pr-actions">
+            <a class="btn-primary" href="pr-21892/index.html">打开 14 图全景 →</a>
+            <a class="btn-ghost" href="https://github.com/vllm-project/vllm-ascend/pull/21892" target="_blank" rel="noopener">上游 PR ↗</a>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- 3 Topics -->
+  <section id="topics">
+    <div class="section-head">
+      <h2>深度专题笔记：HiSparse × PCP 三部曲</h2>
+    </div>
+    <div class="topic-grid">
+      <div class="topic-card">
+        <div>
+          <span class="badge badge-violet">TOPIC 01 · 13 章 · 9 图</span>
+          <h3><a href="topics/hisparse.html">HiSparse 总览与详细机制</a></h3>
+          <p>从四类缓存（GPU/Host/Indexer/Staging）与对象关系出发，一路推演到调度、执行、异步换入换出、回收同步与 PD 交付，建立完整因果链。</p>
+        </div>
+        <div class="pr-actions">
+          <a class="btn-primary" href="topics/hisparse.html">阅读专题 01 →</a>
+          <a class="btn-ghost" href="../wiki/sparse-offload.html">对照 Wiki 章节</a>
+        </div>
+      </div>
+
+      <div class="topic-card">
+        <div>
+          <span class="badge badge-blue">TOPIC 02 · 8 章 · 1 图</span>
+          <h3><a href="topics/pcp.html">PCP 原生设计</a></h3>
+          <p>剥离 HiSparse 干扰，纯粹看清 Prefill Context Parallelism 的头尾负载均衡切分、Decode 分工、KV 跨 rank 交换、hidden 恢复与混部/PD 职责边界。</p>
+        </div>
+        <div class="pr-actions">
+          <a class="btn-primary" href="topics/pcp.html">阅读专题 02 →</a>
+          <a class="btn-ghost" href="../wiki/context-parallel.html">对照 Wiki 章节</a>
+        </div>
+      </div>
+
+      <div class="topic-card">
+        <div>
+          <span class="badge badge-green">TOPIC 03 · 7 章 · 4 图</span>
+          <h3><a href="topics/hisparse-pcp.html">HiSparse + PCP 组合设计</a></h3>
+          <p>在前两篇契约之上，剖析 HiSparse 如何保留全局控制面同时承接 PCP 局部 query 与 gathered KV，完整讲清 Graph、MTP 与 PD 叠加边界。</p>
+        </div>
+        <div class="pr-actions">
+          <a class="btn-primary" href="topics/hisparse-pcp.html">阅读专题 03 →</a>
+          <a class="btn-ghost" href="pr-21892/index.html">直达 PR #21892</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Knowledge Mapping Matrix -->
+  <section id="matrix">
+    <div class="section-head">
+      <h2>知识点 ↔ PR 实战双向映射表</h2>
+    </div>
+    <div class="matrix-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>第一性原理模块</th>
+            <th>核心机制关键词</th>
+            <th>实战 PR / 专题</th>
+            <th>推荐对照 Wiki 篇章</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="../modules/features-graph-stream.html"><strong>图模式与多流重叠</strong></a></td>
+            <td>HardwareProfile · DP-safe 多流门控 · ACLGraph capture scope</td>
+            <td><a href="pr-23346/index.html">PR #23346</a></td>
+            <td><a href="../wiki/graph-mode.html">图模式与异步执行</a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/features-parallel-quant.html"><strong>并行、投机与量化</strong></a></td>
+            <td>PCP 头尾切分 · W4A8MXFP CEIL 量化 · 异步权重 AG</td>
+            <td><a href="pr-22872/index.html">PR #22872</a> · <a href="pr-21892/index.html">PR #21892</a> · <a href="topics/pcp.html">PCP 专题</a></td>
+            <td><a href="../wiki/context-parallel.html">上下文并行</a> · <a href="../wiki/quantization.html">量化推理</a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/operators-attention.html"><strong>Attention 算子族</strong></a></td>
+            <td>DSA Indexer · HiSparse 子页 PA_BSND · 动态 SWA 打包</td>
+            <td><a href="pr-23855/index.html">PR #23855</a> · <a href="pr-22716/index.html">PR #22716</a> · <a href="topics/hisparse.html">HiSparse 专题</a></td>
+            <td><a href="../wiki/sparse-offload.html">稀疏 KV 卸载</a> · <a href="../wiki/kv-cache-layouts.html">KV 布局</a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/operators-moe.html"><strong>FusedMoE 通算族</strong></a></td>
+            <td>本地预路由 TopK · 原生 dtype AllGather · 通信掩盖</td>
+            <td><a href="pr-22872/index.html">PR #22872</a></td>
+            <td><a href="../wiki/ep-communication.html">EP 通信与通算融合</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <span>vLLM-Ascend 第一性原理学习手册 · PR 实战拆解馆（整合自 zyz111222/pr &amp; hisparse-design-notes）</span>
+    <span><a href="../index.html">← 返回总学习门户</a> · <a href="../wiki/index.html">Inference Wiki</a></span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  var btns = document.querySelectorAll('.filter-btn');
+  var cards = document.querySelectorAll('.pr-card');
+  btns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var filter = btn.getAttribute('data-filter');
+      btns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+      cards.forEach(function (card) {
+        var tags = (card.getAttribute('data-tags') || '').split(/\s+/);
+        var show = filter === 'all' || tags.indexOf(filter) !== -1;
+        card.classList.toggle('hidden', !show);
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1842 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PR #22872 全景拆解 · DeepSeek-V4 (W4A8MXFP / PCP=4) Prefill 性能优化</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --muted: #64748b;
+
+      --indigo: #3730a3;
+      --indigo-soft: #eef2ff;
+      --indigo-border: #c7d2fe;
+
+      --emerald: #047857;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+
+      --rose: #be123c;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+
+      --sky: #0369a1;
+      --sky-soft: #f0f9ff;
+      --sky-border: #bae6fd;
+
+      --radius: 14px;
+      --radius-sm: 9px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.06);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--indigo); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.875em;
+      background: #f1f5f9;
+      color: #1e293b;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid #e2e8f0;
+    }
+
+    /* Sticky top navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(248, 250, 252, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      color: var(--text);
+      font-size: 14px;
+      letter-spacing: -0.01em;
+    }
+    .brand-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--indigo);
+      color: #ffffff;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      padding: 5px 11px;
+      border-radius: 8px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-links a:hover {
+      background: var(--indigo-soft);
+      color: var(--indigo);
+      text-decoration: none;
+    }
+
+    /* Layout container */
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 32px 24px 72px;
+    }
+
+    /* Hero section */
+    .hero {
+      background: linear-gradient(135deg, #ffffff 0%, #f8fafc 60%, #eef2ff 100%);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 34px 36px 30px;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 28px;
+      position: relative;
+      overflow: hidden;
+    }
+    .hero::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 4px;
+      background: linear-gradient(90deg, var(--indigo), var(--sky), var(--emerald));
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--indigo);
+      margin-bottom: 10px;
+    }
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: clamp(24px, 3.2vw, 33px);
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+      color: var(--text);
+    }
+    .hero-sub {
+      margin: 0 0 20px;
+      font-size: 15.5px;
+      color: var(--text-secondary);
+      max-width: 880px;
+    }
+
+    /* Metadata pills */
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+    }
+    .pill.indigo { background: var(--indigo-soft); border-color: var(--indigo-border); color: var(--indigo); }
+    .pill.emerald { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald); }
+    .pill.sky { background: var(--sky-soft); border-color: var(--sky-border); color: var(--sky); }
+    .pill.amber { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }
+
+    /* KPI grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
+    }
+    .kpi-value {
+      font-size: 27px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin-bottom: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-value.emerald { color: var(--emerald); }
+    .kpi-value.indigo { color: var(--indigo); }
+    .kpi-value.sky { color: var(--sky); }
+    .kpi-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    /* Section headers */
+    .section {
+      margin-top: 38px;
+    }
+    .section-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      padding-bottom: 10px;
+      border-bottom: 2px solid var(--border);
+    }
+    .section-title-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 800;
+      color: #ffffff;
+      background: var(--indigo);
+      letter-spacing: 0.02em;
+    }
+    .step-badge.emerald { background: var(--emerald); }
+    .step-badge.sky { background: var(--sky); }
+    .step-badge.amber { background: var(--amber); }
+
+    .section h2 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .section-meta {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    /* Directory overview cards */
+    .dir-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .dir-card {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 20px 18px;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+      color: inherit;
+      text-decoration: none;
+    }
+    .dir-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-md);
+      border-color: var(--indigo-border);
+      text-decoration: none;
+    }
+    .dir-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .gain-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid var(--emerald-border);
+    }
+    .dir-card h3 {
+      margin: 0 0 10px;
+      font-size: 16.5px;
+      line-height: 1.35;
+      color: var(--text);
+    }
+    .dir-kv {
+      margin: 0 0 8px;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+    .dir-kv strong { color: var(--text); }
+    .dir-files {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .dir-jump {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--indigo);
+      white-space: nowrap;
+    }
+
+    /* Content card + diagram frame */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 26px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+    .diagram-frame {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 12px 10px;
+      margin: 16px 0 18px;
+      overflow-x: auto;
+    }
+    .diagram-frame svg {
+      display: block;
+      width: 100%;
+      min-width: 720px;
+      height: auto;
+    }
+    .diagram-caption {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--surface-alt);
+      font-size: 12.5px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Explain grid (Problem / Solution / Safety) */
+    .explain-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .explain-grid.two-col {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .explain-box {
+      border-radius: var(--radius-sm);
+      padding: 15px 16px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+    .explain-box.rose { background: var(--rose-soft); border-color: var(--rose-border); }
+    .explain-box.emerald { background: var(--emerald-soft); border-color: var(--emerald-border); }
+    .explain-box.indigo { background: var(--indigo-soft); border-color: var(--indigo-border); }
+    .explain-box.amber { background: var(--amber-soft); border-color: var(--amber-border); }
+    .explain-box.sky { background: var(--sky-soft); border-color: var(--sky-border); }
+    .explain-box h4 {
+      margin: 0 0 6px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .explain-box p, .explain-box ul {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      line-height: 1.6;
+    }
+    .explain-box ul { padding-left: 18px; }
+    .explain-box li + li { margin-top: 4px; }
+
+    /* Compact table */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-top: 14px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      background: var(--surface);
+    }
+    th, td {
+      padding: 10px 13px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th {
+      background: var(--surface-alt);
+      font-weight: 700;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr.row-win td { background: #f0fdf4; font-weight: 600; }
+    tr.row-fail td { background: #fff1f2; }
+    .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .badge-ok {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid var(--emerald-border);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .badge-fail {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--rose-soft);
+      color: var(--rose);
+      border: 1px solid var(--rose-border);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    /* Interactive Diff Tabs */
+    .diff-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      padding: 7px 13px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover {
+      border-color: var(--indigo-border);
+      color: var(--indigo);
+      background: var(--indigo-soft);
+    }
+    .tab-btn.active {
+      background: var(--indigo);
+      border-color: var(--indigo);
+      color: #ffffff;
+      box-shadow: 0 2px 6px rgba(55, 48, 163, 0.22);
+    }
+    .expand-btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      padding: 7px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .expand-btn:hover { background: var(--surface-alt); }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .diff-container.expanded-all .tab-panel {
+      display: block;
+      margin-bottom: 20px;
+    }
+    .diff-container.expanded-all .tab-bar { opacity: 0.55; }
+
+    .file-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow-sm);
+    }
+    .file-head {
+      padding: 13px 18px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .file-path {
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .file-stats {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .stat-add { color: var(--emerald); }
+    .stat-del { color: var(--rose); }
+
+    .file-note {
+      padding: 13px 18px;
+      background: #f8fafc;
+      border-bottom: 1px solid var(--border);
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+    .file-note strong { color: var(--text); }
+
+    .diff-code {
+      margin: 0;
+      padding: 10px 0;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.58;
+      background: #ffffff;
+    }
+    .diff-line {
+      display: block;
+      padding: 0 18px;
+      white-space: pre;
+    }
+    .diff-line.hunk {
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-weight: 600;
+      padding-top: 4px;
+      padding-bottom: 4px;
+      margin-top: 4px;
+      border-top: 1px solid #dbeafe;
+      border-bottom: 1px solid #dbeafe;
+    }
+    .diff-line.add {
+      background: #ecfdf5;
+      color: #065f46;
+    }
+    .diff-line.del {
+      background: #fff1f2;
+      color: #9f1239;
+    }
+    .diff-line.ctx {
+      color: #475569;
+    }
+    .diff-line.cmt {
+      background: #fefce8;
+      color: #854d0e;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 18px;
+      border-left: 3px solid #d97706;
+      white-space: normal;
+    }
+
+    /* Footer */
+    footer {
+      margin-top: 52px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    @media (max-width: 900px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dir-grid, .explain-grid, .explain-grid.two-col { grid-template-columns: 1fr; }
+      .hero { padding: 24px 20px; }
+      .card { padding: 18px 16px; }
+    }
+    @media (max-width: 560px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+    }
+    @media print {
+      .topbar, .expand-btn { display: none; }
+      .tab-panel { display: block !important; page-break-inside: avoid; }
+    }
+  </style>
+<style id="val-portal-bar-css">
+.val-portal-bar{
+  box-sizing:border-box;
+  width:100%;
+  min-height:40px;
+  padding:6px 18px;
+  background:#f1f5f9;
+  border-bottom:1px solid #cbd5e1;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px 14px;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:12.5px;
+  line-height:1.4;
+  color:#334155;
+  position:relative;
+  z-index:60;
+}
+.val-portal-bar *{box-sizing:border-box;}
+.val-portal-left,.val-portal-right{
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+}
+.val-portal-bar a{
+  color:#1d4ed8;text-decoration:none;font-weight:600;
+  padding:3px 9px;border-radius:6px;
+  background:#ffffff;border:1px solid #cbd5e1;
+  transition:background .15s ease,border-color .15s ease,color .15s ease;
+}
+.val-portal-bar a:hover{
+  background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;
+}
+.val-portal-bar a.val-primary{
+  background:#1e3a8a;color:#ffffff;border-color:#1e3a8a;
+}
+.val-portal-bar a.val-primary:hover{
+  background:#1d4ed8;border-color:#1d4ed8;color:#ffffff;
+}
+.val-portal-sep{color:#94a3b8;font-size:11px;}
+.val-portal-cur{
+  font-weight:700;color:#0f172a;padding:2px 6px;
+}
+.val-portal-tag{
+  font-size:11.5px;color:#475569;font-weight:500;
+}
+</style>
+</head>
+<body>
+<nav class="val-portal-bar" aria-label="学习仓库全局导航"><div class="val-portal-left"><a class="val-primary" href="../../index.html">← 学习总门户</a><a href="../index.html">PR 实战馆</a><span class="val-portal-sep">/</span><span class="val-portal-cur">PR #22872 · DeepSeek-V4 W4A8MXFP / PCP=4 Prefill 优化</span></div><div class="val-portal-right"><span class="val-portal-tag">关联知识点：</span><a href="../../modules/features-parallel-quant.html">并行与量化模块</a><a href="../../modules/operators-moe.html">FusedMoE 算子</a><a href="../../wiki/quantization.html">Wiki·量化推理</a></div></nav>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <a href="../index.html" style="color:inherit;display:flex;align-items:center;gap:10px;text-decoration:none;">
+          <span class="brand-badge">PR #22872</span>
+          <span>vllm-ascend · DeepSeek-V4 Prefill 优化拆解</span>
+        </a>
+      </div>
+      <nav class="nav-links" aria-label="章节导航">
+        <a href="#overview">优化点总览</a>
+        <a href="#opt-1">① O-Proj 权重异步提前</a>
+        <a href="#opt-2">② o_proj_input 零拷贝</a>
+        <a href="#opt-3">③ MoE 预量化与本地 TopK</a>
+        <a href="#ablation">性能基准与消融</a>
+        <a href="#code-diff">逐文件 Diff 解析</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- HERO & EXECUTIVE KPI -->
+    <section class="hero">
+      <div class="eyebrow">Upstream PR Technical Walkthrough · Commit f326e505e</div>
+      <h1>PR #22872: DeepSeek-V4 (W4A8MXFP / PCP=4) Prefill 端到端性能优化全景拆解</h1>
+      <p class="hero-sub">
+        面向昇腾 Ascend A5 平台 DeepSeek-V4 长序列 Prefill（<code>PCP=4</code> + <code>W4A8MXFP</code>），基于 <code>origin/main (3a58e9ab4)</code>（兼容 <code>#22230</code> / <code>#23884</code> / <code>#21680</code>）以 <strong>6 个生产文件 <code>+197 / -69</code></strong> 攻克 Attention 与 MoE 之间三大显性通信/访存瓶颈：
+        通过<strong>提前 O-Proj 权重异步 AllGather 彻底清零等待阻塞</strong>、<strong>零拷贝复用 <code>o_proj_input</code> 并对 Padding 路径原地重绑定即时释放约 320 MiB 源缓冲</strong>，以及<strong>扩展 <code>#22230</code> 至 <code>QuantType.W4A8MXFP</code>（共享 <code>_pad_and_quantize_pcp_hidden_states(..., pad_size=pad_size)</code> + <code>DynamicMXQuantScaleAlg.CEIL</code> + <code>lora_context</code> 回退守卫）并叠加通用本地预路由 TopK（统一计算单次 <code>pad_size</code>，下沉 <code>route_local(..., pad_size=pad_size)</code> 至 <code>AscendGroupedTopKRouter</code> 与 <code>AscendFusedTopKRouter</code>，将 <code>prepare_input_ids: bool = True</code> 透传至 <code>_compute_native_routing</code>（预路由传 <code>prepare_input_ids=False</code>），通过 <code>prepare_pcp_pre_routed(..., pad_size=pad_size)</code> 按原生 dtype 直接 <code>all_gather</code> <code>hidden_states</code> / <code>topk_weights</code> / <code>topk_ids</code> / 可选 <code>pertoken_scale</code>——零位强转与零打包拷贝，再由 <code>capture_fn</code> 与 <code>_select_experts(hidden_states=None, router_logits=None, ..., pre_routed=...)</code> 内联复用后处理逻辑）</strong>，在保持 <strong>Bit-Exact 零精度偏差（<code>0.000e+00</code>）</strong> 的前提下实现 <strong>+9.29% – +10.18%</strong> 端到端 Prefill 加速。
+      </p>
+
+      <div class="pill-row">
+        <span class="pill indigo">vllm-project/vllm-ascend#22872</span>
+        <span class="pill sky">Commit f326e505e (Rebased on origin/main · base 3a58e9ab4)</span>
+        <span class="pill">11 files (+576 / -72) · 6 prod (+197 / -69) · 5 UT (+379 / -3)</span>
+        <span class="pill emerald">287 UTs + 266 Regression Passed</span>
+        <span class="pill emerald">100% Diff Coverage (73/73)</span>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">20K Prefill (4×950PR)</div>
+          <div class="kpi-value emerald">-9.24%</div>
+          <div class="kpi-desc"><code>753.10 → 683.52 ms</code><br />净省 <strong>-69.58 ms</strong>（<strong>+10.18%</strong> 加速）</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">131K Prefill (4×950PR)</div>
+          <div class="kpi-value emerald">-8.50%</div>
+          <div class="kpi-desc"><code>5,217.49 → 4,773.83 ms</code><br />净省 <strong>-443.66 ms</strong>（<strong>+9.29%</strong> 加速）</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Logprob 精度偏差</div>
+          <div class="kpi-value indigo">0.000e+00</div>
+          <div class="kpi-desc">20K / 131K Top-5 完全一致<br />严格锁定 <code>DynamicMXQuantScaleAlg.CEIL</code></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">单测与差异覆盖率</div>
+          <div class="kpi-value sky">100% (73/73)</div>
+          <div class="kpi-desc">6 源码 <code>+197 / -69</code> · 5 UT <code>+379 / -3</code><br />287 Passed + 266 Regression</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- UPFRONT DIRECTORY OF ALL 3 OPTIMIZATIONS -->
+    <section id="overview" class="section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <span class="step-badge">全景目录</span>
+          <h2>本次 PR 包含的 3 大核心优化点（6 生产文件 <code>+197 / -69</code>）</h2>
+        </div>
+        <span class="section-meta">点击任一卡片跳转至对应时序图 / 数据流图</span>
+      </div>
+
+      <div class="dir-grid">
+        <a class="dir-card" href="#opt-1">
+          <div class="dir-card-top">
+            <span class="step-badge">优化点 1</span>
+            <span class="gain-tag">阻塞 130→0 · -58.37 ms</span>
+          </div>
+          <h3>提前发起 O-Proj 权重异步 AllGather</h3>
+          <p class="dir-kv"><strong>瓶颈根因：</strong>权重 <code>all_gather_weights()</code> 在全局 KV/Compressor/Indexer 缓存更新之后才发射，仅靠短促的 Local Attention 无法掩盖通信时延，导致 <code>130/301</code> 次调用暴露 <strong>58.37 ms</strong> 权重等待。</p>
+          <p class="dir-kv"><strong>核心修改：</strong>将 <code>all_gather_weights()</code> 上移至 <code>_gather_and_restore_hidden_states()</code> 之后立即发射，让权重聚合与全局缓存更新 + 本地注意力双重并行，等待阻塞清零至 <code>0/301</code>。</p>
+          <div class="dir-files">
+            <code>dsa_cp.py (+4/-4)</code>
+            <span class="dir-jump">查看多流时序图 →</span>
+          </div>
+        </a>
+
+        <a class="dir-card" href="#opt-2">
+          <div class="dir-card-top">
+            <span class="step-badge sky">优化点 2</span>
+            <span class="gain-tag">-95.49 ms raw · ~85.9 ms net</span>
+          </div>
+          <h3>消除 <code>o_proj_input</code> 冗余分配与零拷贝直通</h3>
+          <p class="dir-kv"><strong>瓶颈根因：</strong>每层入口无条件执行 <code>new_zeros()</code> 并切片拷贝，131K（7 chunks × 43 layers = 301 次）额外引入 <code>29.27 ms ZerosLike</code> + <code>66.22 ms TensorMove</code>（共 <strong>95.49 ms</strong> 原始算子耗时）。</p>
+          <p class="dir-kv"><strong>核心修改：</strong>直接绑定 <code>_forward_attention()</code> 返回值实现无 Padding 零拷贝直通；Padding 路径原地重绑定 <code>o_proj_input = padded_o_proj_input</code>（无需 <code>del</code>，立即释放约 320 MiB 源缓冲）；空 Rank 惰性清零。</p>
+          <div class="dir-files">
+            <code>dsa_v1.py (+11/-2)</code>
+            <span class="dir-jump">查看显存数据流图 →</span>
+          </div>
+        </a>
+
+        <a class="dir-card" href="#opt-3">
+          <div class="dir-card-top">
+            <span class="step-badge emerald">优化点 3</span>
+            <span class="gain-tag">-48.4% 激活通信 · 本地 TopK</span>
+          </div>
+          <h3>MoE PCP MXFP8 (<code>CEIL</code>) 预量化 + 通用本地预路由 TopK</h3>
+          <p class="dir-kv"><strong>瓶颈根因：</strong><code>#22230</code> 尚未接入 <code>W4A8MXFP</code>，激活仍以全量 BF16（<code>2.0 B/elem</code>）聚合且 4 卡各自重复量化与重复计算全量 <code>N</code> Tokens 的 TopK 路由。</p>
+          <p class="dir-kv"><strong>核心修改：</strong>抽取共享 <code>_pad_and_quantize_pcp_hidden_states(..., pad_size=pad_size)</code> 扩展 <code>#22230</code> 至 <code>W4A8MXFP</code>（<code>CEIL</code> + <code>lora_context</code> 守卫），统一计算 <code>pad_size</code> 并以仅含 4 项核心通用守卫的 <code>_can_pre_route_pcp(router)</code> 委派 <code>router.route_local(..., pad_size=pad_size)</code> 在通信前本地完成 TopK，经 <code>prepare_pcp_pre_routed(..., pad_size=pad_size)</code> 按原生 dtype 直接 <code>all_gather</code>（零位强转与打包拷贝），多态覆盖 <code>AscendFusedTopKRouter</code> 与 <code>AscendGroupedTopKRouter</code>。</p>
+          <div class="dir-files">
+            <span><code>prepare_finalize.py (+55/-27)</code> <code>routed_experts.py (+83/-33)</code> <code>fused_topk_router.py (+31/-3)</code> <code>grouped_topk_router.py (+13/-0)</code></span>
+            <span class="dir-jump">查看 4-Rank 数据流图 →</span>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <!-- OPTIMIZATION 1 -->
+    <section id="opt-1" class="section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <span class="step-badge">优化点 1</span>
+          <h2>提前发起 O-Proj 权重异步 AllGather，将通信等待从 130/301 清零至 0/301</h2>
+        </div>
+        <span class="section-meta">vllm_ascend/attention/context_parallel/dsa_cp.py (+4 / -4)</span>
+      </div>
+
+      <div class="card">
+        <p style="margin-top:0;">
+          在 DeepSeek-V4 PCP (Prefill Context Parallelism) 开启 O-Proj 权重分片（<code>_parallel_o_proj</code>）时，每层 Attention 完成后需要通过 <code>all_gather_weights()</code> 在独立通信流上拉齐完整的 O-Proj 权重矩阵。修改前，该异步集合通信被放在 <code>_prepare_caches_and_query()</code> 的<strong>末尾</strong>（所有全局 SWA / Compressor / Indexer KV Cache 更新全部完成后才启动），仅靠剩余 Local Attention 无法完全掩盖 HCCL 通信时延：在 131K（<code>4 × 950DT</code>，7 chunks × 43 layers = 301 次调用）Profiling 中，有 <strong><code>130/301</code> 次调用</strong>暴露出总计 <strong><code>58.37 ms</code></strong> 的 O-Proj 权重 AllGather 等待阻塞；提前发射后阻塞直接降至 <strong><code>0/301</code></strong>（完全掩盖）。
+        </p>
+
+        <div class="diagram-frame">
+          <svg viewBox="0 0 960 398" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="优化点1：O-Proj 权重异步 AllGather 修改前后多流时序对比图">
+            <defs>
+              <pattern id="stall-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="8" height="8" fill="#fff1f2" />
+                <line x1="0" y1="0" x2="0" y2="8" stroke="#fda4af" stroke-width="2.5" />
+              </pattern>
+              <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309" />
+              </marker>
+              <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#be123c" />
+              </marker>
+              <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+              </marker>
+            </defs>
+
+            <!-- Title & Legend -->
+            <text x="16" y="28" font-size="14" font-weight="700" fill="#0f172a">图 1 · AscendDSAPCPImpl 多流执行时序图（Before vs After）</text>
+            <g font-size="11.5" font-weight="600" fill="#334155">
+              <rect x="444" y="14" width="12" height="12" rx="3" fill="#e0f2fe" stroke="#0284c7" />
+              <text x="462" y="24">计算主流 (Compute)</text>
+              <rect x="596" y="14" width="12" height="12" rx="3" fill="#fef3c7" stroke="#d97706" />
+              <text x="614" y="24">HCCL 权重通信流</text>
+              <rect x="734" y="14" width="12" height="12" rx="3" fill="url(#stall-hatch)" stroke="#e11d48" />
+              <text x="752" y="24">暴露气泡 (Stall)</text>
+              <rect x="862" y="14" width="12" height="12" rx="3" fill="#d1fae5" stroke="#047857" />
+              <text x="880" y="24">收益前移</text>
+            </g>
+
+            <!-- BEFORE PANEL -->
+            <rect x="12" y="44" width="936" height="156" rx="12" fill="#f8fafc" stroke="#e2e8f0" />
+            <rect x="24" y="54" width="118" height="24" rx="6" fill="#fff1f2" stroke="#fecdd3" />
+            <text x="83" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#be123c">修改前 (Before)</text>
+            <text x="154" y="70" font-size="12" font-weight="600" fill="#64748b">all_gather_weights() 放在 Global Cache 更新之后 → 130/301 次调用暴露串行等待 (58.37 ms)</text>
+
+            <!-- Lane Labels Before -->
+            <text x="24" y="114" font-size="12" font-weight="700" fill="#0f172a">Compute Stream</text>
+            <text x="24" y="128" font-size="10.5" fill="#64748b">(主流计算队列)</text>
+            <text x="24" y="164" font-size="12" font-weight="700" fill="#b45309">HCCL Comm Stream</text>
+            <text x="24" y="178" font-size="10.5" fill="#64748b">(权重异步集合流)</text>
+
+            <!-- Lane baselines -->
+            <line x1="152" y1="114" x2="932" y2="114" stroke="#cbd5e1" stroke-dasharray="3,3" />
+            <line x1="152" y1="164" x2="932" y2="164" stroke="#fde68a" stroke-dasharray="3,3" />
+
+            <!-- Compute Blocks Before -->
+            <rect x="156" y="94" width="122" height="38" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.3" />
+            <text x="217" y="111" text-anchor="middle" font-size="11.5" font-weight="700" fill="#312e81">1. Gather Hidden</text>
+            <text x="217" y="125" text-anchor="middle" font-size="10" fill="#4338ca">restore_hidden_states</text>
+
+            <rect x="284" y="94" width="206" height="38" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.3" />
+            <text x="387" y="111" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0c4a6e">2. Global Cache Updates</text>
+            <text x="387" y="125" text-anchor="middle" font-size="10" fill="#0369a1">SWA / Compressor / Indexer</text>
+
+            <rect x="496" y="94" width="128" height="38" rx="7" fill="#bae6fd" stroke="#0369a1" stroke-width="1.3" />
+            <text x="560" y="111" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0c4a6e">3. Local Attention</text>
+            <text x="560" y="125" text-anchor="middle" font-size="10" fill="#0369a1">_forward_attention</text>
+
+            <rect x="630" y="94" width="138" height="38" rx="7" fill="url(#stall-hatch)" stroke="#e11d48" stroke-width="1.6" stroke-dasharray="5,3" />
+            <text x="699" y="111" text-anchor="middle" font-size="11.5" font-weight="800" fill="#be123c">串行阻塞气泡</text>
+            <text x="699" y="125" text-anchor="middle" font-size="10" font-weight="700" fill="#9f1239">130/301 次等待</text>
+
+            <rect x="774" y="94" width="152" height="38" rx="7" fill="#c7d2fe" stroke="#3730a3" stroke-width="1.4" />
+            <text x="850" y="111" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e1b4b">4. O-Proj GEMM</text>
+            <text x="850" y="125" text-anchor="middle" font-size="10" fill="#3730a3">_forward_o_proj</text>
+
+            <!-- HCCL Block Before -->
+            <path d="M 490 132 L 490 144" stroke="#b45309" stroke-width="1.6" marker-end="url(#arr-amber)" />
+            <text x="480" y="144" text-anchor="end" font-size="10" font-weight="700" fill="#b45309">滞后发射</text>
+
+            <rect x="496" y="146" width="272" height="34" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5" />
+            <text x="632" y="162" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">_parallel_o_proj.all_gather_weights()</text>
+            <text x="632" y="175" text-anchor="middle" font-size="10" fill="#b45309">仅与 Local Attention 重叠前半段，后半段暴露等待</text>
+
+            <path d="M 768 146 L 768 134" stroke="#be123c" stroke-width="1.6" marker-end="url(#arr-rose)" />
+            <text x="699" y="194" text-anchor="middle" font-size="11" font-weight="700" fill="#be123c">← 暴露权重 AG 等待 = 58.37 ms (130/301 calls, 131K) →</text>
+
+            <!-- AFTER PANEL -->
+            <rect x="12" y="214" width="936" height="174" rx="12" fill="#f0fdf4" stroke="#bbf7d0" />
+            <rect x="24" y="224" width="164" height="24" rx="6" fill="#d1fae5" stroke="#6ee7b7" />
+            <text x="106" y="240" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">修改后 (After · dsa_cp.py)</text>
+            <text x="198" y="240" font-size="12" font-weight="600" fill="#065f46">在 Gather Hidden 后立即发射 → 与 Global Cache 更新 + Local Attention 双重并行，阻塞清零至 0/301</text>
+
+            <!-- Lane Labels After -->
+            <text x="24" y="284" font-size="12" font-weight="700" fill="#0f172a">Compute Stream</text>
+            <text x="24" y="298" font-size="10.5" fill="#475569">(主流计算队列)</text>
+            <text x="24" y="336" font-size="12" font-weight="700" fill="#b45309">HCCL Comm Stream</text>
+            <text x="24" y="350" font-size="10.5" fill="#475569">(权重异步集合流)</text>
+
+            <!-- Lane baselines -->
+            <line x1="152" y1="284" x2="932" y2="284" stroke="#a7f3d0" stroke-dasharray="3,3" />
+            <line x1="152" y1="336" x2="932" y2="336" stroke="#fde68a" stroke-dasharray="3,3" />
+
+            <!-- Compute Blocks After -->
+            <rect x="156" y="264" width="122" height="38" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.3" />
+            <text x="217" y="281" text-anchor="middle" font-size="11.5" font-weight="700" fill="#312e81">1. Gather Hidden</text>
+            <text x="217" y="295" text-anchor="middle" font-size="10" fill="#4338ca">restore_hidden_states</text>
+
+            <rect x="284" y="264" width="206" height="38" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.3" />
+            <text x="387" y="281" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0c4a6e">2. Global Cache Updates</text>
+            <text x="387" y="295" text-anchor="middle" font-size="10" fill="#0369a1">SWA / Compressor / Indexer</text>
+
+            <rect x="496" y="264" width="128" height="38" rx="7" fill="#bae6fd" stroke="#0369a1" stroke-width="1.3" />
+            <text x="560" y="281" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0c4a6e">3. Local Attention</text>
+            <text x="560" y="295" text-anchor="middle" font-size="10" fill="#0369a1">_forward_attention</text>
+
+            <rect x="630" y="264" width="152" height="38" rx="7" fill="#d1fae5" stroke="#047857" stroke-width="1.8" />
+            <text x="706" y="281" text-anchor="middle" font-size="11.5" font-weight="800" fill="#065f46">4. O-Proj GEMM</text>
+            <text x="706" y="295" text-anchor="middle" font-size="10" font-weight="600" fill="#047857">权重已就绪，0/301 等待!</text>
+
+            <!-- Saved Time Box -->
+            <rect x="788" y="264" width="138" height="38" rx="7" fill="#ffffff" stroke="#059669" stroke-width="1.5" stroke-dasharray="5,3" />
+            <text x="857" y="281" text-anchor="middle" font-size="12" font-weight="800" fill="#047857">省去 58.37 ms</text>
+            <text x="857" y="295" text-anchor="middle" font-size="10" fill="#059669">阻塞 130/301 → 0/301</text>
+
+            <!-- HCCL Block After -->
+            <path d="M 278 302 L 278 316" stroke="#047857" stroke-width="1.8" marker-end="url(#arr-emerald)" />
+            <text x="270" y="314" text-anchor="end" font-size="10.5" font-weight="700" fill="#047857">提前发射!</text>
+
+            <rect x="284" y="318" width="272" height="34" rx="7" fill="#fef3c7" stroke="#b45309" stroke-width="1.6" />
+            <text x="420" y="334" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">_parallel_o_proj.all_gather_weights() (提前上移)</text>
+            <text x="420" y="347" text-anchor="middle" font-size="10" fill="#b45309">完整隐藏于 Global Cache 更新 + Local Attention 期间</text>
+
+            <!-- Early Ready Sync -->
+            <rect x="562" y="323" width="84" height="24" rx="12" fill="#d1fae5" stroke="#059669" />
+            <text x="604" y="339" text-anchor="middle" font-size="10.5" font-weight="700" fill="#065f46">提前就绪 ✓</text>
+            <path d="M 604 323 L 604 310 L 638 310 L 638 304" fill="none" stroke="#047857" stroke-width="1.6" marker-end="url(#arr-emerald)" />
+
+            <!-- SPMD Note -->
+            <text x="480" y="376" text-anchor="middle" font-size="11.5" font-weight="600" fill="#065f46">
+              SPMD 安全性：所有 PCP Rank（含空本地 Token 的提前返回分片）都在 Gather Hidden 后按相同顺序加入 weight AllGather，杜绝死锁。
+            </text>
+          </svg>
+          <div class="diagram-caption">仅 4 行代码从 Global Cache 循环之后上移至 <code>_gather_and_restore_hidden_states()</code> 之后，使 <code>all_gather_weights()</code> 与缓存更新及本地注意力完全重叠，131K O-Proj 权重等待由 <code>130/301 (58.37 ms)</code> 清零至 <code>0/301</code>。</div>
+        </div>
+
+        <div class="explain-grid">
+          <div class="explain-box rose">
+            <h4>修改前为何存在气泡？</h4>
+            <p>原逻辑需等待 SWA、Compressor（<code>compress_ratio &gt; 1</code>）、Indexer（<code>compress_ratio == 4</code>）三组全局缓存全部更新完毕后，才发起权重 AllGather。此时仅剩 Local Attention 阶段可用来掩盖，131K Profiling 测得 <strong>130/301 次</strong>调用发生 <strong>58.37 ms</strong> 串行阻塞。</p>
+          </div>
+          <div class="explain-box emerald">
+            <h4>为何提前发射绝对安全？</h4>
+            <p><code>_parallel_o_proj.all_gather_weights()</code> 仅读取静态模型权重分片，<strong>不依赖</strong>任何 KV Cache、Compressor 或 Indexer 输出，也没有与 <code>hidden_states</code> 聚合产生数据依赖冲突。</p>
+          </div>
+          <div class="explain-box indigo">
+            <h4>空分片 SPMD 一致性保证</h4>
+            <p>即使某个 PCP Rank 本地没有有效 Token（提前跳过 Local Attention），它依然执行了 <code>_gather_and_restore_hidden_states()</code> 后的权重聚合，确保全卡集合通信序列严格对齐（已在 <code>test_dsa_cp.py</code> 与 <code>test_dsa_v1.py</code> 中断言）。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- OPTIMIZATION 2 -->
+    <section id="opt-2" class="section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <span class="step-badge sky">优化点 2</span>
+          <h2>消除 <code>o_proj_input</code> 冗余分配、零拷贝直通与原地重绑定释放</h2>
+        </div>
+        <span class="section-meta">vllm_ascend/attention/dsa_v1.py (+11 / -2)</span>
+      </div>
+
+      <div class="card">
+        <p style="margin-top:0;">
+          在 <code>AscendDSAImpl.forward()</code> 中，原实现无论是否存在 Padding Token，都会在进入 Attention 前预先执行 <code>o_proj_input = hidden_states.new_zeros(o_proj_input_shape)</code>，随后再把 <code>_forward_attention()</code> 的返回值通过切片赋值 <code>o_proj_input[:actual_tokens] = ...</code> 搬运进去。在 131K Prefill（<code>4 × 950DT</code>，7 chunks × 43 layers = <strong>301 次调用</strong>，总阶段耗时 <strong><code>4,634.13 ms</code></strong>）Profiling 中，这额外引入了 <strong>301 × <code>ZerosLike</code>（<code>29.27 ms</code>）</strong> + <strong>301 × <code>TensorMove</code>（<code>66.22 ms</code>）</strong>，合计 <strong><code>95.49 ms</code></strong> 原始主流 Kernel 耗时。优化后，与优化点 1 协同在关键路径上实测获得 <strong><code>~85.9 ms</code></strong>（占设备阶段耗时 <strong><code>~1.85%</code></strong>，每 20K chunk 约 <strong><code>~13.4 ms</code></strong>）净暴露收益（单开优化点 2 亦有 <strong><code>~58 ms+</code></strong> 净收益）。
+        </p>
+
+        <div class="diagram-frame">
+          <svg viewBox="0 0 960 412" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="优化点2：o_proj_input 显存分配与零拷贝数据流对比图">
+            <defs>
+              <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+              </marker>
+              <marker id="arr-red2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#be123c" />
+              </marker>
+              <marker id="arr-green2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+              </marker>
+              <marker id="arr-indigo2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#3730a3" />
+              </marker>
+            </defs>
+
+            <!-- Title & Legend -->
+            <text x="16" y="28" font-size="14" font-weight="700" fill="#0f172a">图 2 · AscendDSAImpl HBM 零拷贝与源缓冲释放流（Before vs After）</text>
+            <g font-size="11.5" font-weight="600" fill="#334155">
+              <rect x="498" y="14" width="12" height="12" rx="3" fill="#ffe4e6" stroke="#be123c" />
+              <text x="516" y="24">冗余 HBM 算子</text>
+              <rect x="626" y="14" width="12" height="12" rx="3" fill="#d1fae5" stroke="#047857" />
+              <text x="644" y="24">零拷贝直通</text>
+              <rect x="734" y="14" width="12" height="12" rx="3" fill="#f1f5f9" stroke="#64748b" stroke-dasharray="3,2" />
+              <text x="752" y="24">原地重绑定回退 (释放源缓冲)</text>
+            </g>
+
+            <!-- BEFORE PANEL -->
+            <rect x="12" y="44" width="936" height="148" rx="12" fill="#f8fafc" stroke="#e2e8f0" />
+            <rect x="24" y="54" width="118" height="24" rx="6" fill="#fff1f2" stroke="#fecdd3" />
+            <text x="83" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#be123c">修改前 (Before)</text>
+            <text x="154" y="70" font-size="12" font-weight="600" fill="#64748b">入口无条件清零 + 切片拷贝 → 602 个冗余 Kernel，共 95.49 ms (ZerosLike 29.27 + TensorMove 66.22 ms)</text>
+
+            <!-- Step 1a: new_zeros -->
+            <rect x="26" y="88" width="204" height="42" rx="8" fill="#ffe4e6" stroke="#be123c" stroke-width="1.4" />
+            <text x="128" y="106" text-anchor="middle" font-size="11.5" font-weight="700" fill="#9f1239">① 入口预分配 new_zeros()</text>
+            <text x="128" y="121" text-anchor="middle" font-size="10.5" fill="#be123c">301 × ZerosLike (29.27 ms)</text>
+
+            <!-- Step 1b: forward_attention -->
+            <rect x="26" y="138" width="204" height="42" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.3" />
+            <text x="128" y="156" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0c4a6e">② _forward_attention()</text>
+            <text x="128" y="171" text-anchor="middle" font-size="10.5" fill="#0369a1">产出连续输出 [actual, H, D]</text>
+
+            <!-- Arrows into Step 2 -->
+            <path d="M 230 109 L 278 122" fill="none" stroke="#be123c" stroke-width="1.6" marker-end="url(#arr-red2)" />
+            <path d="M 230 159 L 278 144" fill="none" stroke="#0284c7" stroke-width="1.6" marker-end="url(#arr-indigo2)" />
+
+            <!-- Step 2: TensorMove -->
+            <rect x="284" y="102" width="232" height="62" rx="8" fill="#ffe4e6" stroke="#be123c" stroke-width="1.7" />
+            <text x="400" y="123" text-anchor="middle" font-size="12" font-weight="800" fill="#9f1239">③ 切片赋值整块拷贝</text>
+            <text x="400" y="140" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#be123c">o_proj_input[:T] = _forward_attn()</text>
+            <text x="400" y="156" text-anchor="middle" font-size="10.5" font-weight="700" fill="#9f1239">301 × TensorMove (66.22 ms)</text>
+
+            <path d="M 516 133 L 556 133" stroke="#be123c" stroke-width="1.6" marker-end="url(#arr-red2)" />
+
+            <!-- Step 3: Duplicate Buffer -->
+            <rect x="562" y="106" width="164" height="54" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.3" />
+            <text x="644" y="128" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">HBM 重复副本</text>
+            <text x="644" y="146" text-anchor="middle" font-size="10.5" fill="#b45309">o_proj_input [T, H, D]</text>
+
+            <path d="M 726 133 L 762 133" stroke="#3730a3" stroke-width="1.6" marker-end="url(#arr-indigo2)" />
+
+            <!-- Step 4: o_proj -->
+            <rect x="768" y="106" width="164" height="54" rx="8" fill="#e0e7ff" stroke="#3730a3" stroke-width="1.4" />
+            <text x="850" y="128" text-anchor="middle" font-size="12" font-weight="700" fill="#1e1b4b">④ _forward_o_proj()</text>
+            <text x="850" y="146" text-anchor="middle" font-size="10.5" fill="#4338ca">O-Proj GEMM 消费</text>
+
+            <!-- AFTER PANEL -->
+            <rect x="12" y="206" width="936" height="196" rx="12" fill="#f0fdf4" stroke="#bbf7d0" />
+            <rect x="24" y="216" width="164" height="24" rx="6" fill="#d1fae5" stroke="#6ee7b7" />
+            <text x="106" y="232" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">修改后 (After · dsa_v1.py)</text>
+            <text x="198" y="232" font-size="12" font-weight="600" fill="#065f46">直接绑定 o_proj_input 零拷贝直通；Padding 路径原地重绑定即刻释放 ~320 MiB 未填充源缓冲</text>
+
+            <!-- After Step 1 -->
+            <rect x="24" y="272" width="176" height="68" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.4" />
+            <text x="112" y="294" text-anchor="middle" font-size="12" font-weight="700" fill="#0c4a6e">① _forward_attention()</text>
+            <text x="112" y="312" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#0369a1">o_proj_input = ...</text>
+            <text x="112" y="328" text-anchor="middle" font-size="10" fill="#0284c7">(移除入口 new_zeros)</text>
+
+            <path d="M 200 306 L 230 306" stroke="#0369a1" stroke-width="1.7" marker-end="url(#arr-indigo2)" />
+
+            <!-- After Guard Box -->
+            <rect x="236" y="252" width="240" height="104" rx="10" fill="#ffffff" stroke="#3730a3" stroke-width="1.6" />
+            <rect x="236" y="252" width="240" height="26" rx="10" fill="#eef2ff" />
+            <text x="356" y="269" text-anchor="middle" font-size="11.5" font-weight="800" fill="#3730a3">零拷贝守卫 (Fast-Path Guard)</text>
+            <text x="248" y="294" font-size="10.5" font-family="monospace" fill="#1e293b">1. actual_tokens == shape[0]</text>
+            <text x="248" y="311" font-size="10.5" font-family="monospace" fill="#1e293b">2. o_proj_input.shape == shape</text>
+            <text x="248" y="328" font-size="10.5" font-family="monospace" fill="#1e293b">3. o_proj_input.dtype == dtype</text>
+            <text x="248" y="345" font-size="10.5" font-family="monospace" fill="#1e293b">4. o_proj_input.is_contiguous()</text>
+
+            <!-- Fast Path (Top) -->
+            <path d="M 476 280 L 516 280" stroke="#047857" stroke-width="2" marker-end="url(#arr-green2)" />
+            <text x="496" y="272" text-anchor="middle" font-size="10.5" font-weight="800" fill="#047857">✓ 是</text>
+
+            <rect x="522" y="252" width="218" height="58" rx="8" fill="#d1fae5" stroke="#047857" stroke-width="1.8" />
+            <text x="631" y="272" text-anchor="middle" font-size="12" font-weight="800" fill="#065f46">零拷贝直通 (Fast Path)</text>
+            <text x="631" y="289" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#047857">复用 o_proj_input (0 拷贝)</text>
+            <text x="631" y="303" text-anchor="middle" font-size="10" font-weight="700" fill="#065f46">-95.49 ms raw · 净省 ~85.9 ms</text>
+
+            <path d="M 740 281 L 764 296" fill="none" stroke="#047857" stroke-width="2" marker-end="url(#arr-green2)" />
+
+            <!-- Fallback Path (Bottom) -->
+            <path d="M 476 338 L 516 338" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-slate)" />
+            <text x="496" y="330" text-anchor="middle" font-size="10.5" font-weight="700" fill="#64748b">✗ 否</text>
+
+            <rect x="522" y="318" width="218" height="58" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.3" stroke-dasharray="5,3" />
+            <text x="631" y="336" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">原地重绑定回退 (Fallback)</text>
+            <text x="631" y="352" text-anchor="middle" font-size="10" font-family="monospace" fill="#475569">o_proj_input = padded_o_proj_input</text>
+            <text x="631" y="367" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0369a1">无需 del，立即释放 ~320 MiB 源缓冲</text>
+
+            <path d="M 740 344 L 764 322" fill="none" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr-slate)" />
+
+            <!-- After O-Proj -->
+            <rect x="768" y="274" width="166" height="68" rx="8" fill="#e0e7ff" stroke="#3730a3" stroke-width="1.5" />
+            <text x="851" y="299" text-anchor="middle" font-size="12" font-weight="800" fill="#1e1b4b">② _forward_o_proj()</text>
+            <text x="851" y="317" text-anchor="middle" font-size="10.5" fill="#4338ca">直接消费 o_proj_input</text>
+            <text x="851" y="333" text-anchor="middle" font-size="10" font-weight="700" fill="#047857">每 20K chunk 省 ~13.4 ms ✓</text>
+
+            <!-- Empty rank note -->
+            <text x="480" y="392" text-anchor="middle" font-size="11" font-weight="600" fill="#065f46">
+              空 Rank (actual_tokens == 0 且 oproj_tp_enable)：仅在早返回分支内惰性执行 new_zeros()，确保 OTP/PCP 集合通信序列严格一致。
+            </text>
+          </svg>
+          <div class="diagram-caption">当无 Padding 且 <code>o_proj_input</code> 形状、dtype、连续性完全一致时零拷贝直通；存在 Padding 时通过原地重绑定 <code>o_proj_input = padded_o_proj_input</code> 立即释放原缓冲（避免进入 <code>_forward_o_proj</code> 时双份驻留约 320 MiB）。</div>
+        </div>
+
+        <div class="explain-grid">
+          <div class="explain-box emerald">
+            <h4>Profiling 收益拆解（131K / 950DT）</h4>
+            <p>7 chunks × 43 layers = 301 次调用（阶段总耗时 <strong>4,634.13 ms</strong>）：彻底消除 <code>29.27 ms ZerosLike</code> + <code>66.22 ms TensorMove</code> = <strong>95.49 ms</strong> 原始主流 Kernel 耗时；联合优化点 1 实测净省 <strong>~85.9 ms（~1.85%）</strong>，折合每 20K chunk 省 <strong>~13.4 ms</strong>（单开优化点 2 亦有 <strong>~58 ms+</strong>）。</p>
+          </div>
+          <div class="explain-box indigo">
+            <h4>原地重绑定即时释放 ~320 MiB 源缓冲</h4>
+            <p>不额外引入临时局部变量别名，直接令 <code>o_proj_input = self._forward_attention(...)</code>；仅在需要 Padding 时拷贝入 <code>padded_o_proj_input</code> 并原地重绑定 <code>o_proj_input = padded_o_proj_input</code>，无需显式 <code>del</code> 即可在 <code>_forward_o_proj</code> 前立即释放原缓冲（已由 <code>weakref</code> 单测验证）。</p>
+          </div>
+          <div class="explain-box sky">
+            <h4>空 Rank 与 Padding 场景 100% 兜底</h4>
+            <p>当 <code>actual_tokens == 0</code> 且开启 <code>oproj_tp_enable()</code> 时，仅在早返回分支内<strong>惰性分配</strong> <code>hidden_states.new_zeros(o_proj_input_shape)</code> 以安全参与 OTP/PCP 集合通信；非连续或尾块 Padding 场景自动落入回退分支。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- OPTIMIZATION 3 -->
+    <section id="opt-3" class="section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <span class="step-badge emerald">优化点 3</span>
+          <h2>MoE PCP 通信前 MXFP8 (<code>CEIL</code>) 预量化 + 通用本地预路由 TopK</h2>
+        </div>
+        <span class="section-meta">prepare_finalize.py (+55/-27) · routed_experts.py (+83/-33) · fused_topk_router.py (+31/-3) · grouped_topk_router.py (+13/-0)</span>
+      </div>
+
+      <div class="card">
+        <p style="margin-top:0;">
+          在 <code>PCP=4</code> 架构下，MoE 层的 <code>PrepareAndFinalizeWithAllGather</code> 需要把各卡持有的 <code>N/4</code> 个 Token 聚合为全量 <code>N</code> 个 Token 再送入专家计算。上游 <code>#22230</code>（<code>ae3168938</code>）已经为 <code>QuantType.W8A8</code> 与 <code>QuantType.W8A8MXFP</code> 开启了 PCP 通信前预量化，但 DeepSeek-V4 所用的 <strong><code>QuantType.W4A8MXFP</code></strong> 尚未接入：修改前激活仍以 <strong><code>BF16 (2.0 B/elem)</code></strong> 全精度跨卡传输，4 张 NPU 卡在聚合后各自重复对全部 <code>N</code> 个 Token 执行一遍 MXFP8 动态量化，同时 <code>router_logits [N/4, E]</code> 也在聚合后被 4 张卡各自重复执行全量 TopK 路由。
+        </p>
+        <p>
+          本 PR 在 <code>#22230</code> 成熟管线之上完成了两项协同升级：
+          <strong>（一）<code>W4A8MXFP</code> 通信前 <code>CEIL</code> 预量化</strong>——在 <code>prepare_finalize.py</code>（<code>+55/-27</code>）中抽取接收显式 <code>pad_size: int</code> 的共享辅助方法 <code>_pad_and_quantize_pcp_hidden_states()</code>，将 <code>QuantType.W4A8MXFP</code> 并入 <code>scale_alg=DynamicMXQuantScaleAlg.CEIL</code> 分支（激活通信量由 <code>2.0 B/elem</code> 压降至 <code>1 + 1/32 = 1.03125 B/elem</code>，净省 <strong>-48.4%</strong>），标准路径 <code>_prepare_with_dp_group()</code> 通过 <code>max(0, ...)</code> 统一计算 <code>pad_size</code> 后复用同一方法，并在 <code>routed_experts.py</code> 补齐 <code>lora_context is not None</code> 回退守卫；
+          <strong>（二）通用本地预路由 TopK（原生 dtype 独立 AG，零位强转）</strong>——在 <code>routed_experts.py</code>（<code>+83/-33</code>）中提前 <code>router is None</code> 校验、保留仅含 4 项核心行独立守卫的 <code>_can_pre_route_pcp(router)</code>，并在 <code>forward_impl()</code> 中统一计算单次 <code>pad_size = max(0, _EXTRA_CTX.max_tokens_across_pcp - num_source_tokens)</code>；将本地分片路由多态下沉至 <code>grouped_topk_router.py</code>（<code>+13/-0</code>）的 <code>AscendGroupedTopKRouter.route_local()</code> 与 <code>fused_topk_router.py</code>（<code>+31/-3</code>）的 <code>AscendFusedTopKRouter.route_local()</code>（同时将 <code>prepare_input_ids: bool = True</code> 从 <code>_compute_routing()</code> 透传至 <code>_compute_native_routing()</code>，预路由传入 <code>prepare_input_ids=False</code>，兼容 <code>#21680</code> DSpark 专家池并覆盖 <code>tid2eid</code> / <code>bias_vl</code>）。本地产出的 <code>(local_weights, local_ids)</code> 无需任何位强转或打包，携同一 <code>pad_size</code> 直接交由 <code>PrepareAndFinalizeWithAllGather.prepare_pcp_pre_routed(..., pad_size=pad_size)</code> 复用共享预量化后，按各自原生 dtype 分别调用 <code>pcp_group.all_gather(..., dim=0)</code> 聚合 <code>hidden_states</code>、<code>topk_weights</code>、<code>topk_ids</code> 与可选 <code>pertoken_scale</code>（彻底消除 <code>router_logits</code> 通道复用与打包拷贝）；聚合后在 <code>forward_impl()</code> 中先执行 <code>router.capture_fn(topk_ids)</code>，再以 <code>hidden_states=None, router_logits=None, pre_routed=(topk_weights, topk_ids)</code> 调用 <code>_select_experts()</code> 内联复用 <code>mix_placement</code> / <code>enable_force_eplb</code> / <code>enable_force_load_balance</code> 后处理逻辑（950DT 消融在 3-AG 打包原型上已实测再省 <strong><code>20K -5.87 ms</code> / <code>131K -16.84~35.63 ms</code></strong>，当前原生 4-AG 版本进一步去除了位强转与打包开销）。
+        </p>
+
+        <div class="diagram-frame">
+          <svg viewBox="0 0 960 546" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="优化点3：MoE PCP 4-Rank 分布式 MXFP8 预量化与通用本地预路由 TopK 数据流对比图">
+            <defs>
+              <marker id="arr3-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#be123c" />
+              </marker>
+              <marker id="arr3-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309" />
+              </marker>
+              <marker id="arr3-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+              </marker>
+              <marker id="arr3-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#3730a3" />
+              </marker>
+              <marker id="arr3-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#0369a1" />
+              </marker>
+            </defs>
+
+            <!-- Title & Legend -->
+            <text x="16" y="26" font-size="14" font-weight="700" fill="#0f172a">图 3 · MoE PCP=4 通信前 MXFP8 (CEIL) 预量化 + 通用本地预路由 TopK 数据流</text>
+            <g font-size="11" font-weight="600" fill="#334155">
+              <rect x="466" y="13" width="11" height="11" rx="2.5" fill="#ffe4e6" stroke="#be123c" />
+              <text x="482" y="22">BF16 全量 (2.0 B)</text>
+              <rect x="590" y="13" width="11" height="11" rx="2.5" fill="#d1fae5" stroke="#047857" />
+              <text x="606" y="22">MXFP8+E8M0 (-48.4%)</text>
+              <rect x="734" y="13" width="11" height="11" rx="2.5" fill="#eef2ff" stroke="#4f46e5" />
+              <text x="750" y="22">本地 TopK (原生)</text>
+              <rect x="854" y="13" width="11" height="11" rx="2.5" fill="#e0f2fe" stroke="#0284c7" />
+              <text x="870" y="22">原生 dtype AG</text>
+            </g>
+
+            <!-- ==================== BEFORE ==================== -->
+            <rect x="12" y="42" width="936" height="162" rx="12" fill="#f8fafc" stroke="#e2e8f0" />
+            <rect x="24" y="52" width="118" height="24" rx="6" fill="#fff1f2" stroke="#fecdd3" />
+            <text x="83" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="#be123c">修改前 (Before)</text>
+            <text x="154" y="68" font-size="12" font-weight="600" fill="#64748b">W4A8MXFP 未接入预量化 → 全量 BF16 通信 (2.0 B/elem) + 4 卡各自重复量化与重复计算全量 N Tokens TopK</text>
+
+            <!-- Before Col 1: 4 Ranks -->
+            <rect x="24" y="84" width="190" height="108" rx="9" fill="#ffffff" stroke="#cbd5e1" />
+            <text x="119" y="102" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">4 PCP Ranks 本地分片</text>
+            <rect x="34" y="112" width="170" height="24" rx="4" fill="#ffe4e6" stroke="#fda4af" />
+            <text x="119" y="128" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#9f1239">hidden [N/4, H] (BF16)</text>
+            <rect x="34" y="142" width="170" height="24" rx="4" fill="#eef2ff" stroke="#c7d2fe" />
+            <text x="119" y="158" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#3730a3">router_logits [N/4, E]</text>
+            <text x="119" y="183" text-anchor="middle" font-size="10" fill="#64748b">激活未压缩 · 路由未预计算</text>
+
+            <path d="M 214 138 L 252 138" stroke="#be123c" stroke-width="1.8" marker-end="url(#arr3-rose)" />
+
+            <!-- Before Col 2: Heavy AllGather -->
+            <rect x="258" y="84" width="220" height="108" rx="9" fill="#fff1f2" stroke="#e11d48" stroke-width="1.5" />
+            <text x="368" y="104" text-anchor="middle" font-size="12" font-weight="800" fill="#9f1239">pcp_group.all_gather (高带宽)</text>
+            <text x="272" y="125" font-size="11" fill="#be123c">• AG #1: hidden BF16 [N, H]</text>
+            <text x="272" y="144" font-size="11" fill="#be123c">• AG #2: router_logits FP32 [N, E]</text>
+            <rect x="272" y="158" width="192" height="24" rx="5" fill="#ffe4e6" />
+            <text x="368" y="174" text-anchor="middle" font-size="10.5" font-weight="700" fill="#9f1239">激活 2.0 B/elem + 全宽 E 维 logits</text>
+
+            <path d="M 478 138 L 516 138" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr3-amber)" />
+
+            <!-- Before Col 3: 4x Redundant Quant & TopK -->
+            <rect x="522" y="84" width="224" height="108" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" />
+            <text x="634" y="104" text-anchor="middle" font-size="12" font-weight="800" fill="#92400e">4 张卡重复量化 + 重复路由</text>
+            <text x="536" y="124" font-size="11" fill="#92400e">1. 4 卡各对全量 N 跑 TopK 路由</text>
+            <text x="536" y="143" font-size="11" fill="#92400e">2. 4 卡各对全量 N 跑 MXFP8 量化</text>
+            <rect x="536" y="155" width="196" height="27" rx="6" fill="#fef3c7" stroke="#f59e0b" />
+            <text x="634" y="173" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">4× 冗余量化 + 4× 冗余 TopK 计算</text>
+
+            <path d="M 746 138 L 780 138" stroke="#b45309" stroke-width="1.6" marker-end="url(#arr3-amber)" />
+
+            <!-- Before Col 4: Dispatch -->
+            <rect x="786" y="96" width="148" height="84" rx="9" fill="#f1f5f9" stroke="#94a3b8" />
+            <text x="860" y="130" text-anchor="middle" font-size="12" font-weight="700" fill="#334155">MoE Dispatch</text>
+            <text x="860" y="148" text-anchor="middle" font-size="11" fill="#64748b">&amp; Grouped MatMul</text>
+            <text x="860" y="166" text-anchor="middle" font-size="10" fill="#9f1239">(受通信与 4× 重复拖慢)</text>
+
+            <!-- ==================== AFTER ==================== -->
+            <rect x="12" y="218" width="936" height="320" rx="12" fill="#f0fdf4" stroke="#bbf7d0" />
+            <rect x="24" y="228" width="276" height="24" rx="6" fill="#d1fae5" stroke="#6ee7b7" />
+            <text x="162" y="244" text-anchor="middle" font-size="12" font-weight="800" fill="#047857">修改后 (After · 扩展 #22230 + 通用本地 TopK)</text>
+            <text x="312" y="244" font-size="12" font-weight="600" fill="#065f46">本地 N/4 预量化 (CEIL) + 通用本地 TopK + 原生 dtype 独立 AG + 聚合后钩子</text>
+
+            <!-- After Col 1: Generic Guards -->
+            <rect x="24" y="262" width="194" height="226" rx="9" fill="#ffffff" stroke="#4f46e5" stroke-width="1.5" />
+            <rect x="24" y="262" width="194" height="24" rx="9" fill="#eef2ff" />
+            <text x="121" y="278" text-anchor="middle" font-size="11" font-weight="800" fill="#3730a3">① 通用守卫 (routed_experts.py)</text>
+
+            <rect x="33" y="294" width="176" height="72" rx="6" fill="#ecfdf5" stroke="#a7f3d0" />
+            <text x="121" y="310" text-anchor="middle" font-size="10.2" font-weight="800" fill="#065f46">预量化门控 (W4A8MXFP)</text>
+            <text x="41" y="325" font-size="9.6" font-family="monospace" fill="#047857">✓ AllGather + pcp&gt;1 + !SP</text>
+            <text x="41" y="340" font-size="9.6" font-family="monospace" fill="#b45309">回退: router_w / lora /</text>
+            <text x="41" y="355" font-size="9.6" font-family="monospace" fill="#b45309">     自定义 Router 子类</text>
+
+            <rect x="33" y="374" width="176" height="106" rx="6" fill="#eef2ff" stroke="#c7d2fe" />
+            <text x="121" y="392" text-anchor="middle" font-size="10.2" font-weight="800" fill="#3730a3">_can_pre_route_pcp(router)</text>
+            <text x="41" y="411" font-size="9.5" font-family="monospace" fill="#1e293b">• dp_size == 1</text>
+            <text x="41" y="428" font-size="9.5" font-family="monospace" fill="#1e293b">• max_tokens_pcp &gt; 0</text>
+            <text x="41" y="445" font-size="9.5" font-family="monospace" fill="#1e293b">• Fused / GroupedRouter</text>
+            <text x="41" y="462" font-size="9.5" font-family="monospace" font-weight="700" fill="#047857">• router.eplb_state is None</text>
+
+            <path d="M 218 326 L 236 326" fill="none" stroke="#047857" stroke-width="1.8" marker-end="url(#arr3-emerald)" />
+            <path d="M 218 430 L 236 430" fill="none" stroke="#3730a3" stroke-width="1.8" marker-end="url(#arr3-indigo)" />
+
+            <!-- After Col 2 Top: prepare_finalize.py (+55/-27) -->
+            <rect x="242" y="262" width="228" height="110" rx="9" fill="#ffffff" stroke="#059669" stroke-width="1.6" />
+            <rect x="242" y="262" width="228" height="24" rx="9" fill="#d1fae5" />
+            <text x="356" y="278" text-anchor="middle" font-size="10.8" font-weight="800" fill="#065f46">②a _pad_and_quantize_pcp_hidden_states</text>
+            <text x="252" y="301" font-size="10.2" font-weight="700" fill="#047857">共享本地 N/4 Pad + 预量化：</text>
+            <text x="252" y="317" font-size="10" font-family="monospace" fill="#0f172a">npu_dynamic_mx_quant(</text>
+            <text x="252" y="332" font-size="10" font-family="monospace" fill="#0f172a">  dst_type=float8_e4m3fn,</text>
+            <text x="252" y="347" font-size="10" font-family="monospace" font-weight="700" fill="#047857">  scale_alg=CEIL) // 精度锁死</text>
+            <text x="252" y="363" font-size="9.8" fill="#475569">→ FP8 (1 B) + E8M0 (1/32 B) 共享复用</text>
+
+            <!-- After Col 2 Bottom: router.route_local() -->
+            <rect x="242" y="380" width="228" height="108" rx="9" fill="#ffffff" stroke="#4f46e5" stroke-width="1.6" />
+            <rect x="242" y="380" width="228" height="24" rx="9" fill="#eef2ff" />
+            <text x="356" y="396" text-anchor="middle" font-size="11" font-weight="800" fill="#3730a3">②b router.route_local() 本地 TopK</text>
+            <text x="252" y="418" font-size="9.3" fill="#1e293b">• FusedTopK: <tspan font-family="monospace" font-weight="700" fill="#3730a3">prepare_input_ids=False</tspan></text>
+            <text x="252" y="433" font-size="9.6" fill="#475569">  (tid2eid &amp; bias_vl 均本地对齐跳过 AG)</text>
+            <text x="252" y="449" font-size="10" fill="#1e293b">• GroupedTopK: pad + _compute_routing</text>
+            <text x="252" y="465" font-size="9.8" font-family="monospace" font-weight="700" fill="#047857">直出原生 (local_weights, local_ids)</text>
+            <text x="252" y="479" font-size="9.6" fill="#475569">→ 零位强转 / 零拷贝 · 原样保留 dtype</text>
+
+            <!-- Arrows into Native AG -->
+            <path d="M 470 304 L 488 304" fill="none" stroke="#047857" stroke-width="1.8" marker-end="url(#arr3-emerald)" />
+            <path d="M 470 348 L 488 438" fill="none" stroke="#0284c7" stroke-width="1.4" stroke-dasharray="3,2" marker-end="url(#arr3-sky)" />
+            <path d="M 470 434 L 488 380" fill="none" stroke="#3730a3" stroke-width="1.8" marker-end="url(#arr3-indigo)" />
+
+            <!-- After Col 3: prepare_pcp_pre_routed Native AllGathers -->
+            <rect x="494" y="262" width="222" height="226" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.8" />
+            <text x="605" y="282" text-anchor="middle" font-size="11.2" font-weight="800" fill="#0c4a6e">③ prepare_pcp_pre_routed() 原生 AG</text>
+
+            <rect x="505" y="291" width="200" height="37" rx="6" fill="#d1fae5" stroke="#059669" />
+            <text x="605" y="306" text-anchor="middle" font-size="10.4" font-weight="700" fill="#065f46">AG #1: hidden_states (FP8)</text>
+            <text x="605" y="321" text-anchor="middle" font-size="9.3" fill="#047857">1.0 B/elem · 激活体积直接减半 (-50%)</text>
+
+            <rect x="505" y="333" width="200" height="37" rx="6" fill="#eef2ff" stroke="#4f46e5" />
+            <text x="605" y="348" text-anchor="middle" font-size="10.4" font-weight="700" fill="#312e81">AG #2: topk_weights (原生 fp32/bf16)</text>
+            <text x="605" y="363" text-anchor="middle" font-size="9.3" fill="#4338ca">[N, K] 直接聚合 · 零位强转拷贝</text>
+
+            <rect x="505" y="375" width="200" height="37" rx="6" fill="#eef2ff" stroke="#6366f1" />
+            <text x="605" y="390" text-anchor="middle" font-size="10.4" font-weight="700" fill="#312e81">AG #3: topk_ids (原生 int32/int64)</text>
+            <text x="605" y="405" text-anchor="middle" font-size="9.3" fill="#047857">[N, K] 免除全量 E 维 logits &amp; 4× TopK</text>
+
+            <rect x="505" y="417" width="200" height="37" rx="6" fill="#e0f2fe" stroke="#0284c7" />
+            <text x="605" y="432" text-anchor="middle" font-size="10.4" font-weight="700" fill="#0c4a6e">AG #4: pertoken_scale (E8M0, 可选)</text>
+            <text x="605" y="447" text-anchor="middle" font-size="9.3" fill="#0369a1">1/32 B/elem · 激活合计净省 48.4%</text>
+
+            <text x="605" y="476" text-anchor="middle" font-size="9.6" font-weight="700" fill="#0369a1">原生 dtype 独立 AG · 零 bit-cast / 零 cat</text>
+
+            <!-- Arrows into Stage 4 -->
+            <path d="M 716 332 L 734 332" stroke="#047857" stroke-width="1.8" marker-end="url(#arr3-emerald)" />
+            <path d="M 716 428 L 734 428" stroke="#3730a3" stroke-width="1.8" marker-end="url(#arr3-indigo)" />
+
+            <!-- After Col 4: Post-Gather Hooks + Direct Dispatch -->
+            <rect x="740" y="262" width="194" height="226" rx="10" fill="#ffffff" stroke="#047857" stroke-width="1.6" />
+            <text x="837" y="283" text-anchor="middle" font-size="11.5" font-weight="800" fill="#065f46">④ 聚合后钩子 + 直通计算</text>
+
+            <rect x="750" y="294" width="174" height="72" rx="7" fill="#ecfdf5" stroke="#6ee7b7" />
+            <text x="837" y="311" text-anchor="middle" font-size="11" font-weight="700" fill="#065f46">复用 MXFP8 + Scale</text>
+            <text x="837" y="327" text-anchor="middle" font-size="10" font-family="monospace" fill="#047857">pertoken_scale 直传</text>
+            <text x="837" y="342" text-anchor="middle" font-size="10" fill="#065f46">直入 Dispatch &amp; GMM</text>
+            <text x="837" y="357" text-anchor="middle" font-size="9.5" font-weight="700" fill="#047857">消除 4× 重复动态量化 ✓</text>
+
+            <rect x="750" y="374" width="174" height="104" rx="7" fill="#eef2ff" stroke="#c7d2fe" />
+            <text x="837" y="391" text-anchor="middle" font-size="10.8" font-weight="800" fill="#312e81">forward_impl() 聚合后钩子</text>
+            <text x="758" y="407" font-size="9.2" font-family="monospace" fill="#3730a3">1. 直收原生 (weights, ids)</text>
+            <text x="758" y="422" font-size="9.6" font-family="monospace" fill="#3730a3">2. router.capture_fn(ids)</text>
+            <text x="758" y="437" font-size="8.8" font-family="monospace" fill="#3730a3">3. _select_experts(pre_routed)</text>
+            <text x="758" y="452" font-size="9.5" fill="#475569">   mix_placement / force_eplb</text>
+            <text x="758" y="467" font-size="9.5" font-weight="700" fill="#047857">   / force_load_balance ✓</text>
+
+            <!-- Coexistence badge -->
+            <rect x="24" y="498" width="910" height="30" rx="7" fill="#eef2ff" stroke="#c7d2fe" />
+            <text x="479" y="517" text-anchor="middle" font-size="11.2" font-weight="700" fill="#3730a3">
+              无缝扩展 #22230 (ae3168938)：W8A8 / W8A8MXFP / W4A8MXFP 复用共享预量化与原生 AG；不满足通用守卫时自动透明回退标准 prepare() + _select_experts()。
+            </text>
+          </svg>
+          <div class="diagram-caption">每张 PCP 卡仅对本地 <code>N/4</code> Token 执行共享 <code>CEIL</code> 预量化与本地 TopK 路由，经 <code>prepare_pcp_pre_routed()</code> 按各自原生 dtype 独立 AllGather 后直接执行完整后处理钩子（零位强转与打包拷贝）；激活通信量直降 <strong>-48.4%</strong>，并彻底消除 4× 重复量化与 4× 重复 TopK。</div>
+        </div>
+
+        <div class="explain-grid">
+          <div class="explain-box emerald">
+            <h4>激活通信 -48.4% + 消除 4× 重复计算</h4>
+            <p>每个元素由 <code>BF16 (2.0 B)</code> 转为 <code>FP8 E4M3 (1.0 B)</code> + 每 32 元素共享 1 字节 <code>E8M0</code> scale（<code>1.03125 B/elem</code>，<strong>-48.44%</strong>）；同时各卡仅在本地 <code>N/4</code> Tokens 上执行一次动态量化与一次 TopK 路由，下游直接复用 <code>pertoken_scale</code> 与聚合后的 <code>(topk_weights, topk_ids)</code>。</p>
+          </div>
+          <div class="explain-box indigo">
+            <h4>仅含核心通用守卫 · 原生 dtype 零打包</h4>
+            <p><code>forward_impl()</code> 入口先校验 <code>router is None</code>，随后 <code>_can_pre_route_pcp(router)</code> 仅保留 4 项行独立性必需的通用前提（<code>dp_size == 1</code>、<code>max_tokens_across_pcp &gt; 0</code>、精确类型 <code>AscendFusedTopKRouter</code> / <code>AscendGroupedTopKRouter</code>、<code>router.eplb_state is None</code>，非 SP 场景下自然覆盖 <code>TP &gt; 1</code>），统一计算单次 <code>pad_size</code> 后经 <code>router.route_local(..., pad_size=pad_size)</code> 多态完成本地 TopK，再通过 <code>prepare_pcp_pre_routed(..., pad_size=pad_size)</code> 按原生 dtype 直接聚合 <code>hidden_states</code> / <code>topk_weights</code> / <code>topk_ids</code> / 可选 <code>pertoken_scale</code>，彻底去除位强转与打包元数据。</p>
+          </div>
+          <div class="explain-box amber">
+            <h4>聚合后完整保持钩子语义与安全回退</h4>
+            <p>聚合后在 <code>forward_impl()</code> 中先调用 <code>router.capture_fn(topk_ids)</code>（与 <code>BaseRouter._select_experts</code> 一致），再以 <code>hidden_states=None, router_logits=None, pre_routed=(topk_weights, topk_ids)</code> 调用 <code>_select_experts()</code>（跳过 <code>router._select_experts()</code> 并内联复用全部后处理逻辑），统一处理 <code>mix_placement</code> / <code>enable_force_eplb</code> / <code>enable_force_load_balance</code>；不满足守卫时透明回退标准 <code>moe_comm_method.prepare()</code> + <code>_select_experts()</code>，且 <code>lora_context is not None</code> 自动回退 <code>QuantType.NONE</code>。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BENCHMARK & 950DT 4-WAY ABLATION -->
+    <section id="ablation" class="section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <span class="step-badge amber">性能基准与消融</span>
+          <h2>4×950PR 端到端实测与 950DT 消融：为何锁定 <code>原生 AG + 通用本地 TopK + CEIL</code>？</h2>
+        </div>
+        <span class="section-meta">4×950PR E2E A/B · 4×950DT 4-Way Ablation · DeepSeek-V4 · 2 Warmup + 5 Steady Runs</span>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:16px;color:var(--text);">一、4 × Ascend 950PR 端到端 Prefill A/B 实测</h3>
+        <p style="margin-top:0;">
+          在 <code>4 × Ascend 950PR</code>（<code>PCP=4</code> / <code>W4A8MXFP</code>）真机环境下，综合三项优化（含通用本地预路由 TopK）的端到端 Prefill TTFT 降低 <strong>8.50% – 9.24%</strong>（吞吐加速 <strong>+9.29% – +10.18%</strong>），且 Top-5 Logprob 偏差为严格的 <strong><code>0.000e+00</code></strong>：
+        </p>
+
+        <div class="table-wrap" style="margin-top:10px;margin-bottom:14px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Prefill 序列长度</th>
+                <th>Baseline TTFT</th>
+                <th>Optimized TTFT</th>
+                <th>绝对净省</th>
+                <th>时延降幅 / 加速比</th>
+                <th>Logprob 最大偏差</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row-win">
+                <td><strong>20K Prefill (20,480 tokens)</strong></td>
+                <td class="num">753.10 ms</td>
+                <td class="num"><strong>683.52 ms</strong></td>
+                <td class="num"><strong>-69.58 ms</strong></td>
+                <td class="num"><strong>-9.24%</strong> (<strong>+10.18%</strong> 加速)</td>
+                <td><span class="badge-ok">max_lp_diff = 0.0</span></td>
+              </tr>
+              <tr class="row-win">
+                <td><strong>131K Prefill (131,072 tokens)</strong></td>
+                <td class="num">5,217.49 ms</td>
+                <td class="num"><strong>4,773.83 ms</strong></td>
+                <td class="num"><strong>-443.66 ms</strong></td>
+                <td class="num"><strong>-8.50%</strong> (<strong>+9.29%</strong> 加速)</td>
+                <td><span class="badge-ok">max_lp_diff = 0.0</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="margin:0 0 22px;font-size:13px;color:var(--muted);background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;padding:10px 14px;">
+          <strong>实验配置与口径：</strong>单机 <code>4 × Ascend 950PR</code>（<code>DP=1, TP=1, PCP=4, EP=4</code>，开启 <code>FULL_AND_PIECEWISE</code> ACLGraph 与 FP8 KV/Indexer Cache），对比 Baseline <code>origin/main (07fb73958)</code> 与本 PR 完整三项优化（含通用本地预路由 TopK）。2 轮预热 + 5 轮稳态实测均与 Baseline 保持严格的 Top-1 / Top-5 Logprob 位级一致（<code>max_lp_diff = 0.0</code>）。
+        </p>
+
+        <h3 style="margin:0 0 10px;font-size:16px;color:var(--text);">二、950DT 单机四方案消融对比（方案 A 原型实测：<code>原生 AG + 通用本地 TopK + CEIL</code>）</h3>
+        <p style="margin-top:0;">
+          在独占空闲的 <code>Ascend 950DT</code>（NPUs 0–3）4 卡环境下，我们对 MoE PCP 预量化与路由路径开展了 A/B/C/D 四组受控消融，定量回答了三个关键架构决策：
+          <strong>① 通用本地预路由 TopK vs 全局 TopK 的净增益</strong>、
+          <strong>② 3 路原生 AG（<code>#22230</code>）vs 1 路打包 AG（<code>#23241</code>）</strong>、
+          <strong>③ <code>scale_alg=CEIL (1)</code> vs <code>MAX_EXPONENT (0)</code> 精度红线</strong>。
+        </p>
+
+        <div class="diagram-frame">
+          <svg viewBox="0 0 960 364" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="950DT 四方案消融柱状图与精度对比，高亮最终入库方案 A">
+            <text x="16" y="26" font-size="14" font-weight="700" fill="#0f172a">图 4 · 950DT 单机四方案 Prefill 时延与 Top-5 Logprob 精度对比</text>
+            <text x="944" y="26" text-anchor="end" font-size="11.5" font-weight="600" fill="#047857">绿色高亮 = 最终入库方案 A（速度最快 + 零误差）· 5 轮稳态</text>
+
+            <!-- LEFT SUBPLOT: 20K -->
+            <rect x="14" y="42" width="456" height="228" rx="10" fill="#f8fafc" stroke="#e2e8f0" />
+            <text x="30" y="64" font-size="13" font-weight="800" fill="#0f172a">20K Prefill (20,480 tokens)</text>
+            <text x="454" y="64" text-anchor="end" font-size="10.5" fill="#64748b">均值柱长 · 范围 585 – 600 ms</text>
+
+            <!-- Highlight strip for merged Variant A (20K) -->
+            <rect x="20" y="79" width="444" height="40" rx="7" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.4" />
+
+            <!-- Gridlines Left: scale x = 166 + (val - 585) * 8.8 -->
+            <g stroke="#e2e8f0" stroke-dasharray="3,3">
+              <line x1="166" y1="76" x2="166" y2="242" />
+              <line x1="210" y1="76" x2="210" y2="242" />
+              <line x1="254" y1="76" x2="254" y2="242" />
+              <line x1="298" y1="76" x2="298" y2="242" />
+            </g>
+            <g font-size="10" font-family="monospace" fill="#64748b" text-anchor="middle">
+              <text x="166" y="258">585</text>
+              <text x="210" y="258">590</text>
+              <text x="254" y="258">595</text>
+              <text x="298" y="258">600 ms</text>
+            </g>
+
+            <!-- Row 1: A (MERGED ★): 591.09 -> w = 54 -->
+            <text x="28" y="96" font-size="11.5" font-weight="800" fill="#047857">A · 3AG+通用本地TopK</text>
+            <text x="28" y="111" font-size="10" font-weight="700" fill="#059669">CEIL · 最终入库 ★</text>
+            <rect x="166" y="85" width="54" height="28" rx="5" fill="#10b981" />
+            <text x="228" y="98" font-size="11.2" font-family="monospace" font-weight="800" fill="#065f46">591.09 ms (med 591.90)</text>
+            <text x="228" y="112" font-size="9.8" font-weight="700" fill="#047857">全组最快 · Bit-Exact 0.0 ★</text>
+
+            <!-- Row 2: B (#23241 packed): 594.36 -> w = 82 -->
+            <text x="28" y="140" font-size="11.5" font-weight="700" fill="#3730a3">B · 1AG打包(#23241)</text>
+            <text x="28" y="154" font-size="10" fill="#64748b">(CEIL · cat/split 打包)</text>
+            <rect x="166" y="128" width="82" height="28" rx="5" fill="#6366f1" />
+            <text x="256" y="141" font-size="11.2" font-family="monospace" font-weight="700" fill="#312e81">594.36 ms (med 595.18)</text>
+            <text x="256" y="154" font-size="9.8" fill="#64748b">打包开销慢 +3.29 ms</text>
+
+            <!-- Row 3: C (Global TopK): 597.65 -> w = 111 -->
+            <text x="28" y="182" font-size="11.5" font-weight="700" fill="#0369a1">C · 3AG+全局TopK</text>
+            <text x="28" y="196" font-size="10" fill="#64748b">(CEIL · 4×重复路由)</text>
+            <rect x="166" y="170" width="111" height="28" rx="5" fill="#0284c7" />
+            <text x="285" y="183" font-size="11.2" font-family="monospace" font-weight="700" fill="#0c4a6e">597.65 ms (med 597.76)</text>
+            <text x="285" y="196" font-size="9.8" fill="#475569">比 A 慢 +5.87 ms med</text>
+
+            <!-- Row 4: D (scale_alg=0): 596.30 -> w = 99 -->
+            <text x="28" y="224" font-size="11.5" font-weight="700" fill="#be123c">D · 3AG+scale_alg=0</text>
+            <text x="28" y="238" font-size="10" fill="#e11d48">(MAX_EXPONENT ✗)</text>
+            <rect x="166" y="212" width="99" height="28" rx="5" fill="#f43f5e" />
+            <text x="273" y="225" font-size="11.2" font-family="monospace" font-weight="700" fill="#9f1239">596.30 ms (med 596.59)</text>
+            <text x="273" y="238" font-size="9.8" font-weight="700" fill="#be123c">精度漂移 · Top-5 错位 ✗</text>
+
+            <!-- RIGHT SUBPLOT: 131K -->
+            <rect x="488" y="42" width="458" height="228" rx="10" fill="#f8fafc" stroke="#e2e8f0" />
+            <text x="504" y="64" font-size="13" font-weight="800" fill="#0f172a">131K Prefill (131,072 tokens)</text>
+            <text x="930" y="64" text-anchor="end" font-size="10.5" fill="#64748b">均值柱长 · 范围 4380 – 4440 ms</text>
+
+            <!-- Highlight strip for merged Variant A (131K) -->
+            <rect x="494" y="79" width="446" height="40" rx="7" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.4" />
+
+            <!-- Gridlines Right: scale x = 640 + (val - 4380) * 2.0 -->
+            <g stroke="#e2e8f0" stroke-dasharray="3,3">
+              <line x1="640" y1="76" x2="640" y2="242" />
+              <line x1="680" y1="76" x2="680" y2="242" />
+              <line x1="720" y1="76" x2="720" y2="242" />
+              <line x1="760" y1="76" x2="760" y2="242" />
+            </g>
+            <g font-size="10" font-family="monospace" fill="#64748b" text-anchor="middle">
+              <text x="640" y="258">4380</text>
+              <text x="680" y="258">4400</text>
+              <text x="720" y="258">4420</text>
+              <text x="760" y="258">4440 ms</text>
+            </g>
+
+            <!-- Row 1: A (MERGED ★): 4395.55 -> w = 31 -->
+            <text x="502" y="96" font-size="11.5" font-weight="800" fill="#047857">A · 3AG+通用本地TopK</text>
+            <text x="502" y="111" font-size="10" font-weight="700" fill="#059669">CEIL · 最终入库 ★</text>
+            <rect x="640" y="85" width="31" height="28" rx="5" fill="#10b981" />
+            <text x="679" y="98" font-size="11.2" font-family="monospace" font-weight="800" fill="#065f46">4395.55 ms (med 4405.28)</text>
+            <text x="679" y="112" font-size="9.8" font-weight="700" fill="#047857">全组最快 · 省 16.84–35.63 ms ★</text>
+
+            <!-- Row 2: B (#23241 packed): 4403.31 -> w = 47 -->
+            <text x="502" y="140" font-size="11.5" font-weight="700" fill="#3730a3">B · 1AG打包(#23241)</text>
+            <text x="502" y="154" font-size="10" fill="#64748b">(CEIL · cat/split 打包)</text>
+            <rect x="640" y="128" width="47" height="28" rx="5" fill="#6366f1" />
+            <text x="695" y="141" font-size="11.2" font-family="monospace" font-weight="700" fill="#312e81">4403.31 ms (med 4408.62)</text>
+            <text x="695" y="154" font-size="9.8" fill="#64748b">比 A 慢 +3.34 med / +7.76 mean</text>
+
+            <!-- Row 3: C (Global TopK): 4431.18 -> w = 102 -->
+            <text x="502" y="182" font-size="11.5" font-weight="700" fill="#0369a1">C · 3AG+全局TopK</text>
+            <text x="502" y="196" font-size="10" fill="#64748b">(CEIL · 4×重复路由)</text>
+            <rect x="640" y="170" width="102" height="28" rx="5" fill="#0284c7" />
+            <text x="750" y="183" font-size="11.2" font-family="monospace" font-weight="700" fill="#0c4a6e">4431.18 ms (med 4422.13)</text>
+            <text x="750" y="196" font-size="9.8" fill="#475569">比 A 慢 +16.84 med / +35.63 mean</text>
+
+            <!-- Row 4: D (scale_alg=0): 4399.44 -> w = 39 -->
+            <text x="502" y="224" font-size="11.5" font-weight="700" fill="#be123c">D · 3AG+scale_alg=0</text>
+            <text x="502" y="238" font-size="10" fill="#e11d48">(MAX_EXPONENT ✗)</text>
+            <rect x="640" y="212" width="39" height="28" rx="5" fill="#f43f5e" />
+            <text x="687" y="225" font-size="11.2" font-family="monospace" font-weight="700" fill="#9f1239">4399.44 ms (med 4406.40)</text>
+            <text x="687" y="238" font-size="9.8" font-weight="700" fill="#be123c">max_lp_diff = 3.375 ✗</text>
+
+            <!-- BOTTOM PRECISION COMPARISON CALLOUTS -->
+            <rect x="14" y="284" width="456" height="68" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.4" />
+            <text x="30" y="306" font-size="12" font-weight="800" fill="#065f46">✓ A (最终入库) / B / C (DynamicMXQuantScaleAlg.CEIL = 1): Bit-Exact 零误差</text>
+            <text x="30" y="324" font-size="11" fill="#047857">20K Top-5: "-c" (0.0), "\n" (-15.5625), "-" (-16.0625) · max_lp_diff = 0.000e+00</text>
+            <text x="30" y="341" font-size="11" fill="#047857">131K Top-5: " language" (0.0), "语言" (-16.25), "語言" (-21.625) · 完全一致</text>
+
+            <rect x="488" y="284" width="458" height="68" rx="10" fill="#fff1f2" stroke="#fecdd3" stroke-width="1.4" />
+            <text x="504" y="306" font-size="12" font-weight="800" fill="#9f1239">✗ D (scale_alg=0 / MAX_EXPONENT): 显著精度劣化，直接淘汰</text>
+            <text x="504" y="324" font-size="11" fill="#be123c">20K: "\n" 与 "-" 排位翻转 (-15.5625 → -16.625)，Top-5 掉出</text>
+            <text x="504" y="341" font-size="11" fill="#be123c">131K: "语言" 漂移 -16.25 → -19.625 (max_lp_diff = 3.375)，Top-3~5 全错位</text>
+          </svg>
+          <div class="diagram-caption">实验数据来源于 <code>4 × 950DT</code> 同机受控消融（2 Warmup + 5 Steady Runs）：<strong>方案 A（原生 AG + 通用本地 TopK + <code>CEIL</code>）</strong>在 20K / 131K 均取得全组最低时延并保持 <code>0.000e+00</code> Bit-Exact 精度。注：950PR/950DT 实测基于 3-AG 打包原型；最终提交 <code>f326e505e</code> 进一步将本地路由下沉至 <code>router.route_local(..., pad_size=pad_size)</code> 并移除路由位强转与打包拷贝，通过 <code>prepare_pcp_pre_routed(..., pad_size=pad_size)</code> 按原生 dtype 直接聚合（量化时 4 路 / 非量化时 3 路原生 AG），数值完全等价且实现更简洁。</div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>实验方案</th>
+                <th>通信与路由策略</th>
+                <th>量化算法</th>
+                <th>20K Mean (Median)</th>
+                <th>131K Mean (Median)</th>
+                <th>相对方案 A 差异</th>
+                <th>Top-5 Logprob 精度</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row-win">
+                <td><strong>方案 A · 最终入库 ★</strong></td>
+                <td><strong>3 路原生 AG + 通用本地 TopK</strong></td>
+                <td><code>CEIL (1)</code></td>
+                <td class="num"><strong>591.09</strong> (591.90) ms</td>
+                <td class="num"><strong>4395.55</strong> (4405.28) ms</td>
+                <td class="num"><strong>最优胜出基准 ★</strong></td>
+                <td><span class="badge-ok">Bit-Exact (0.000e+00)</span></td>
+              </tr>
+              <tr>
+                <td>方案 B (<code>#23241</code> 对照)</td>
+                <td>1 路打包 <code>cat</code>/<code>split</code> AG + 本地 TopK</td>
+                <td><code>CEIL (1)</code></td>
+                <td class="num">594.36 (595.18) ms</td>
+                <td class="num">4403.31 (4408.62) ms</td>
+                <td class="num">20K +3.29 med · 131K +3.34 med (+7.76 mean)</td>
+                <td><span class="badge-ok">Bit-Exact (0.000e+00)</span></td>
+              </tr>
+              <tr>
+                <td>方案 C (全局 TopK 对照)</td>
+                <td>3 路原生 AG + 全局 TopK</td>
+                <td><code>CEIL (1)</code></td>
+                <td class="num">597.65 (597.76) ms</td>
+                <td class="num">4431.18 (4422.13) ms</td>
+                <td class="num">20K +5.87 med · 131K +16.84 med (+35.63 mean)</td>
+                <td><span class="badge-ok">Bit-Exact (0.000e+00)</span></td>
+              </tr>
+              <tr class="row-fail">
+                <td>方案 D ❌ (淘汰)</td>
+                <td>3 路原生 AG + 本地 TopK</td>
+                <td><code>MAX_EXPONENT (0)</code></td>
+                <td class="num">596.30 (596.59) ms</td>
+                <td class="num">4399.44 (4406.40) ms</td>
+                <td class="num">20K +5.21 · 131K +3.89 mean</td>
+                <td><span class="badge-fail">漂移 3.375 · Top-5 错位</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="explain-grid">
+          <div class="explain-box emerald">
+            <h4>① 通用本地预路由 TopK：低耦合净省 20K -5.87 ms / 131K -16.84~35.63 ms</h4>
+            <p>相比方案 C（全局 TopK），通用本地预路由在 20K 净省 <strong><code>5.87 ms</code></strong>、131K 净省 <strong><code>16.84–35.63 ms</code></strong>。通过抽象出仅含 4 项核心行独立守卫的 <code>_can_pre_route_pcp(router)</code>（无任何模型/量化/打分硬编码，且非 SP 下自然兼容 <code>TP &gt; 1</code>），一套代码统一支持 <code>AscendFusedTopKRouter</code> 与 <code>AscendGroupedTopKRouter</code>，并在聚合后完整执行 <code>capture_fn</code> / <code>mix_placement</code> / <code>enable_force_eplb</code> / <code>enable_force_load_balance</code>。</p>
+          </div>
+          <div class="explain-box sky">
+            <h4>② 原生 AG 全面优于字节打包 AG (<code>#23241</code>)</h4>
+            <p>相比 <code>#23241</code> 将激活、scale 与路由字节打包为 1 路 <code>cat</code>/<code>split</code> AG 的方案 B，A5 HCCL 原生支持 FP8/E8M0，原生 <code>pcp_group.all_gather</code> 免除了字节打包拷贝：950DT 实测在 20K 快 <strong><code>3.29 ms</code></strong>、在 131K 快 <strong><code>3.34 ms</code>（中位数） / <code>7.76 ms</code>（均值）</strong>，且 <code>max_lp_diff = 0.0</code>；最终提交 <code>f326e505e</code> 进一步通过 <code>router.route_local()</code> 与 <code>prepare_pcp_pre_routed()</code> 将路由输出也改为按原生 dtype 独立聚合，零位强转、零拷贝。</p>
+          </div>
+          <div class="explain-box amber">
+            <h4>③ 必须严格锁定 <code>DynamicMXQuantScaleAlg.CEIL</code> (<code>1</code>)</h4>
+            <p>A5 MoE 融合路由核采用 <code>CEIL</code> 缩放指数规则。实测方案 D 使用 <code>MAX_EXPONENT</code>（<code>0</code>）时，131K 下 logprob 最大漂移高达 <strong><code>3.375</code></strong> 且 Top-5 排序错位；严格锁定 <code>DynamicMXQuantScaleAlg.CEIL</code>（<code>1</code>）可确保位级完全一致（<code>max_lp_diff = 0.0</code>）。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: INTERACTIVE TABBED DIFF WALKTHROUGH -->
+    <section id="code-diff" class="section">
+      <div class="section-header">
+        <div class="section-title-group">
+          <span class="step-badge">代码精读</span>
+          <h2>逐文件代码修改与中文逐块注释（Commit <code>f326e505e</code>）</h2>
+        </div>
+        <span class="section-meta">6 个生产源码文件 (+197/-69) + 5 个单元测试文件 (+379/-3) · 合计 +576/-72</span>
+      </div>
+
+      <div id="diffContainer" class="diff-container">
+        <div class="diff-toolbar">
+          <div class="tab-bar" role="tablist" aria-label="代码文件标签页">
+            <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tab-dsa-cp">1. dsa_cp.py (+4/-4)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-dsa-v1">2. dsa_v1.py (+11/-2)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-prep">3. prepare_finalize.py (+55/-27)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-routed">4. routed_experts.py (+83/-33)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-router">5. router/grouped+fused (+44/-3)</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-ut">6. 单元测试 (5 文件 · 553 Passed · 100% Diff Cov)</button>
+          </div>
+          <button id="expandAllBtn" class="expand-btn" type="button">展开全部文件</button>
+        </div>
+
+        <!-- TAB 1: dsa_cp.py -->
+        <div id="tab-dsa-cp" class="tab-panel active">
+          <div class="file-card">
+            <div class="file-head">
+              <span class="file-path">vllm_ascend/attention/context_parallel/dsa_cp.py</span>
+              <span class="file-stats"><span class="stat-add">+4</span> <span class="stat-del">-4</span> · 优化点 1</span>
+            </div>
+            <div class="file-note">
+              <strong>核心意图：</strong>在 <code>AscendDSAPCPImpl._prepare_caches_and_query()</code> 中，将 <code>self._parallel_o_proj.all_gather_weights()</code> 从全局 KV/Compressor/Indexer 缓存更新循环之后，提前到 <code>_gather_and_restore_hidden_states()</code> 紧接其后，从而用两段长计算窗口完全隐藏 O-Proj 权重通信（131K 阻塞 <code>130/301 → 0/301</code>，清零 <code>58.37 ms</code> 等待）。
+            </div>
+            <pre class="diff-code"><span class="diff-line hunk">@@ -622,6 +622,10 @@ class AscendDSAPCPImpl(AscendDSAImpl):</span><span class="diff-line ctx">                 hidden_states,</span><span class="diff-line ctx">                 pcp_metadata,</span><span class="diff-line ctx">             )</span><span class="diff-line cmt">💡 中文注释：刚完成 hidden_states 聚合即在异步通信流发射 O-Proj 权重 AllGather，与后续所有全局缓存更新和本地 Attention 重叠</span><span class="diff-line add">+            # Every rank must join the weight gathers, including ranks that return</span><span class="diff-line add">+            # before local attention. Launch right after hidden_states gather so the</span><span class="diff-line add">+            # O-proj weight all-gather overlaps with global cache updates and local attention.</span><span class="diff-line add">+            self._parallel_o_proj.all_gather_weights()</span><span class="diff-line ctx"> </span><span class="diff-line ctx">             global_dsa_metadata_by_prefix = {}</span><span class="diff-line ctx">             for cache_prefix, metadata in attn_metadata.items():</span><span class="diff-line hunk">@@ -662,10 +666,6 @@ class AscendDSAPCPImpl(AscendDSAImpl):</span><span class="diff-line ctx">                         kv_cache,</span><span class="diff-line ctx">                         indexer_metadata,</span><span class="diff-line ctx">                     )</span><span class="diff-line cmt">💡 中文注释：移除原先放在缓存循环末尾的滞后发射位置，将 131K 场景下 130/301 次调用暴露的 58.37 ms 权重等待清零至 0/301</span><span class="diff-line del">-            # Every rank must join the weight gathers, including ranks that return</span><span class="diff-line del">-            # before local attention. Launch after the cache collectives to overlap</span><span class="diff-line del">-            # local attention on nonempty ranks.</span><span class="diff-line del">-            self._parallel_o_proj.all_gather_weights()</span><span class="diff-line ctx">         finally:</span><span class="diff-line ctx">             if query_streams is not None:</span><span class="diff-line ctx">                 current_stream, query_stream = query_streams</span></pre>
+          </div>
+        </div>
+
+        <!-- TAB 2: dsa_v1.py -->
+        <div id="tab-dsa-v1" class="tab-panel">
+          <div class="file-card">
+            <div class="file-head">
+              <span class="file-path">vllm_ascend/attention/dsa_v1.py</span>
+              <span class="file-stats"><span class="stat-add">+11</span> <span class="stat-del">-2</span> · 优化点 2</span>
+            </div>
+            <div class="file-note">
+              <strong>核心意图：</strong>取消 <code>AscendDSAImpl.forward()</code> 入口处无条件执行的 <code>new_zeros(o_proj_input_shape)</code>，直接令 <code>o_proj_input = self._forward_attention(...)</code> 实现无 Padding 零拷贝直通（消除 <code>301 × ZerosLike</code> + <code>301 × TensorMove</code> = <code>95.49 ms</code> 原始算子耗时）；需要 Padding 时通过 <code>o_proj_input = padded_o_proj_input</code> 原地重绑定，无需显式 <code>del</code> 即可在 <code>_forward_o_proj</code> 前立即释放约 320 MiB 源缓冲；空 Rank 仅在 <code>oproj_tp_enable()</code> 早返回路径惰性清零。
+            </div>
+            <pre class="diff-code"><span class="diff-line hunk">@@ -2461,7 +2461,6 @@ class AscendDSAImpl(AttentionImplBase[Any]):</span><span class="diff-line ctx">                 save_layer_name = get_swa_save_layer_name(layer_name, self.swa_cache_layer.prefix)</span><span class="diff-line ctx">         actual_tokens = common_attn_metadata.num_actual_tokens</span><span class="diff-line ctx"> </span><span class="diff-line cmt">💡 中文注释：删除入口处对所有路径无条件分配清零缓冲区的逻辑（原 301× ZerosLike 根源）</span><span class="diff-line del">-        o_proj_input = hidden_states.new_zeros(o_proj_input_shape)</span><span class="diff-line ctx">         assert kv_cache is not None, "kv_cache tensor tuple must be provided."</span><span class="diff-line ctx">         wait_for_kv_layer_from_connector(layer_name)</span><span class="diff-line ctx">         cache_is_prepared, prepared_query = self._prepare_caches_and_query(</span><span class="diff-line hunk">@@ -2477,6 +2476,7 @@ class AscendDSAImpl(AttentionImplBase[Any]):</span><span class="diff-line ctx">                 # Other OTP ranks may have active tokens and enter these</span><span class="diff-line ctx">                 # collectives. Keep the empty rank in the same communication</span><span class="diff-line ctx">                 # sequence using its already-zeroed projection input.</span><span class="diff-line cmt">💡 中文注释：仅在空本地 Token 且需要参与 OTP/PCP 集合通信的早返回分支里按需惰性分配零张量</span><span class="diff-line add">+                o_proj_input = hidden_states.new_zeros(o_proj_input_shape)</span><span class="diff-line ctx">                 self._forward_o_proj(o_proj_input, output)</span><span class="diff-line ctx">             notify_kv_cache_written(layer_name)</span><span class="diff-line ctx">             with attention_transfer_window():</span><span class="diff-line hunk">@@ -2485,7 +2485,7 @@ class AscendDSAImpl(AttentionImplBase[Any]):</span><span class="diff-line ctx">             return output</span><span class="diff-line ctx"> </span><span class="diff-line ctx">         req_metadata = _require_req_metadata(common_attn_metadata)</span><span class="diff-line cmt">💡 中文注释：直接绑定 _forward_attention() 输出至 o_proj_input，不引入额外临时变量别名</span><span class="diff-line del">-        o_proj_input[:actual_tokens] = self._forward_attention(</span><span class="diff-line add">+        o_proj_input = self._forward_attention(</span><span class="diff-line ctx">             layer_name,</span><span class="diff-line ctx">             hidden_states[:actual_tokens],</span><span class="diff-line ctx">             kv_cache,</span><span class="diff-line hunk">@@ -2493,6 +2493,15 @@ class AscendDSAImpl(AttentionImplBase[Any]):</span><span class="diff-line ctx">             cache_is_prepared,</span><span class="diff-line ctx">             prepared_query=prepared_query,</span><span class="diff-line ctx">         )</span><span class="diff-line cmt">💡 中文注释：无 Padding、shape/dtype 匹配且连续时零拷贝直通；否则分配零缓冲拷贝并原地重绑定 o_proj_input，即时释放原源缓冲（~320 MiB）</span><span class="diff-line add">+        if not (</span><span class="diff-line add">+            actual_tokens == o_proj_input_shape[0]</span><span class="diff-line add">+            and o_proj_input.shape == o_proj_input_shape</span><span class="diff-line add">+            and o_proj_input.dtype == hidden_states.dtype</span><span class="diff-line add">+            and o_proj_input.is_contiguous()</span><span class="diff-line add">+        ):</span><span class="diff-line add">+            padded_o_proj_input = hidden_states.new_zeros(o_proj_input_shape)</span><span class="diff-line add">+            padded_o_proj_input[:actual_tokens] = o_proj_input</span><span class="diff-line add">+            o_proj_input = padded_o_proj_input</span><span class="diff-line ctx">         cos = req_metadata.cos[layer_name]</span><span class="diff-line ctx">         sin = req_metadata.sin[layer_name]</span></pre>
+          </div>
+        </div>
+
+        <!-- TAB 3: prepare_finalize.py -->
+        <div id="tab-prep" class="tab-panel">
+          <div class="file-card">
+            <div class="file-head">
+              <span class="file-path">vllm_ascend/ops/fused_moe/prepare_finalize.py</span>
+              <span class="file-stats"><span class="stat-add">+55</span> <span class="stat-del">-27</span> · 优化点 3a</span>
+            </div>
+            <div class="file-note">
+              <strong>核心意图：</strong>① 抽取接收显式 keyword-only 参数 <code>pad_size: int</code> 的共享辅助方法 <code>_pad_and_quantize_pcp_hidden_states()</code>，将 <code>QuantType.W4A8MXFP</code> 并入 <code>DynamicMXQuantScaleAlg.CEIL</code> 预量化分支；② 新增 <code>prepare_pcp_pre_routed(..., pad_size=pad_size)</code> 复用共享预量化与调用方统一算好的 <code>pad_size</code>，按原生 dtype 独立 <code>all_gather</code> <code>hidden_states</code>、<code>topk_weights</code>、<code>topk_ids</code> 与可选 <code>pertoken_scale</code>（零位强转、零打包拷贝）；③ 在标准路径 <code>_prepare_with_dp_group()</code> 中以 <code>max(0, _EXTRA_CTX.max_tokens_across_pcp - hidden_states.shape[0])</code> 安全计算 <code>pad_size</code> 后复用同一辅助方法。
+            </div>
+            <pre class="diff-code"><span class="diff-line hunk">@@ -493,6 +493,53 @@ class PrepareAndFinalizeWithAllGather(PrepareAndFinalize):</span><span class="diff-line ctx">             pertoken_scale=pertoken_scale,</span><span class="diff-line ctx">         )</span><span class="diff-line ctx"> </span><span class="diff-line cmt">💡 中文注释：抽取共享辅助方法 _pad_and_quantize_pcp_hidden_states()，接收调用方统一算好的 keyword-only 参数 pad_size: int，将 PCP 本地对齐 Padding 与通信前预量化统一收口</span><span class="diff-line add">+    def _pad_and_quantize_pcp_hidden_states(</span><span class="diff-line add">+        self,</span><span class="diff-line add">+        hidden_states: torch.Tensor,</span><span class="diff-line add">+        quant_type: QuantType = QuantType.NONE,</span><span class="diff-line add">+        *,</span><span class="diff-line add">+        pad_size: int,</span><span class="diff-line add">+    ) -&gt; tuple[torch.Tensor, torch.Tensor | None]:</span><span class="diff-line add">+        self.num_tokens_pcp = hidden_states.shape[0]</span><span class="diff-line add">+        if pad_size &gt; 0:</span><span class="diff-line add">+            hidden_states = nn.functional.pad(hidden_states, (0, 0, 0, pad_size))</span><span class="diff-line add">+</span><span class="diff-line add">+        pertoken_scale = None</span><span class="diff-line add">+        # Quantize each token on its owner before replicating it across</span><span class="diff-line add">+        # PCP. Dispatch reuses the INT8 per-token or MXFP8 block scales.</span><span class="diff-line add">+        # LoRA needs the original floating-point activations.</span><span class="diff-line add">+        if self.lora_context is None and hidden_states.shape[0] &gt; 0:</span><span class="diff-line add">+            if quant_type == QuantType.W8A8:</span><span class="diff-line add">+                hidden_states, pertoken_scale = torch_npu.npu_dynamic_quant(hidden_states)</span><span class="diff-line cmt">💡 中文注释：将 DeepSeek-V4 的 QuantType.W4A8MXFP 直接并入 #22230 的 CEIL 预量化分支，激活单元素带宽直降 -48.4%（2.0 B → 1.03125 B）且严格 Bit-Exact</span><span class="diff-line add">+            elif quant_type in (QuantType.W8A8MXFP, QuantType.W4A8MXFP):</span><span class="diff-line add">+                # Match both A5 dispatch paths: fused init_routing (quant_mode=3)</span><span class="diff-line add">+                # and the explicit CEIL quantizer used for MiniMax.</span><span class="diff-line add">+                hidden_states, pertoken_scale = torch_npu.npu_dynamic_mx_quant(</span><span class="diff-line add">+                    hidden_states, dst_type=torch.float8_e4m3fn, scale_alg=DynamicMXQuantScaleAlg.CEIL</span><span class="diff-line add">+                )</span><span class="diff-line add">+        return hidden_states, pertoken_scale</span><span class="diff-line add">+</span><span class="diff-line cmt">💡 中文注释：新增专用入口 prepare_pcp_pre_routed(..., pad_size=pad_size)——复用共享预量化与统一 pad_size 后，按原生 dtype 分别 all_gather hidden_states / topk_weights / topk_ids 与可选 pertoken_scale，零位强转、零打包拷贝、不覆写 router_logits</span><span class="diff-line add">+    def prepare_pcp_pre_routed(</span><span class="diff-line add">+        self,</span><span class="diff-line add">+        hidden_states: torch.Tensor,</span><span class="diff-line add">+        topk_weights: torch.Tensor,</span><span class="diff-line add">+        topk_ids: torch.Tensor,</span><span class="diff-line add">+        quant_type: QuantType = QuantType.NONE,</span><span class="diff-line add">+        *,</span><span class="diff-line add">+        pad_size: int,</span><span class="diff-line add">+    ) -&gt; tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:</span><span class="diff-line add">+        &quot;&quot;&quot;Pad/quantize local hidden states and all-gather pre-routed PCP tensors.&quot;&quot;&quot;</span><span class="diff-line add">+        hidden_states, pertoken_scale = self._pad_and_quantize_pcp_hidden_states(</span><span class="diff-line add">+            hidden_states, quant_type, pad_size=pad_size</span><span class="diff-line add">+        )</span><span class="diff-line add">+        pcp_group = get_pcp_group()</span><span class="diff-line add">+        hidden_states = pcp_group.all_gather(hidden_states, dim=0)</span><span class="diff-line add">+        topk_weights = pcp_group.all_gather(topk_weights, dim=0)</span><span class="diff-line add">+        topk_ids = pcp_group.all_gather(topk_ids, dim=0)</span><span class="diff-line add">+        if pertoken_scale is not None:</span><span class="diff-line add">+            pertoken_scale = pcp_group.all_gather(pertoken_scale, dim=0)</span><span class="diff-line add">+        return hidden_states, topk_weights, topk_ids, pertoken_scale</span><span class="diff-line add">+</span><span class="diff-line ctx">     def _prepare_with_dp_group(</span><span class="diff-line ctx">         self,</span><span class="diff-line ctx">         hidden_states: torch.Tensor,</span><span class="diff-line hunk">@@ -524,36 +571,17 @@ class PrepareAndFinalizeWithAllGather(PrepareAndFinalize):</span><span class="diff-line ctx"> </span><span class="diff-line ctx">         pertoken_scale = None</span><span class="diff-line ctx">         if self.moe_config.pcp_size &gt; 1:</span><span class="diff-line del">-            max_tokens_across_pcp = _EXTRA_CTX.max_tokens_across_pcp</span><span class="diff-line del">-</span><span class="diff-line del">-            self.num_tokens_pcp = hidden_states.shape[0]</span><span class="diff-line del">-            pad_size = max_tokens_across_pcp - self.num_tokens_pcp</span><span class="diff-line cmt">💡 中文注释：标准非预路由路径（_prepare_with_dp_group）通过 max(0, ...) 安全计算非负 pad_size 并复用共享辅助方法，保持原有 3 路原生 AG（hidden_states / router_logits / pertoken_scale）语义不变</span><span class="diff-line add">+            pad_size = max(0, _EXTRA_CTX.max_tokens_across_pcp - hidden_states.shape[0])</span><span class="diff-line add">+            hidden_states, pertoken_scale = self._pad_and_quantize_pcp_hidden_states(</span><span class="diff-line add">+                hidden_states, quant_type, pad_size=pad_size</span><span class="diff-line add">+            )</span><span class="diff-line ctx">             if pad_size &gt; 0:</span><span class="diff-line del">-                hidden_states = nn.functional.pad(hidden_states, (0, 0, 0, pad_size))</span><span class="diff-line ctx">                 router_logits = nn.functional.pad(router_logits, (0, 0, 0, pad_size))</span><span class="diff-line del">-</span><span class="diff-line del">-            # Quantize each token on its owner before replicating it across</span><span class="diff-line del">-            # PCP. Dispatch reuses the INT8 per-token or MXFP8 block scales.</span><span class="diff-line del">-            # LoRA needs the original floating-point activations.</span><span class="diff-line del">-            if self.lora_context is None and hidden_states.shape[0] &gt; 0:</span><span class="diff-line del">-                if quant_type == QuantType.W8A8:</span><span class="diff-line del">-                    hidden_states, pertoken_scale = torch_npu.npu_dynamic_quant(hidden_states)</span><span class="diff-line del">-                elif quant_type == QuantType.W8A8MXFP:</span><span class="diff-line del">-                    # Match both A5 dispatch paths: fused init_routing (quant_mode=3)</span><span class="diff-line del">-                    # and the explicit CEIL quantizer used for MiniMax.</span><span class="diff-line del">-                    hidden_states, pertoken_scale = torch_npu.npu_dynamic_mx_quant(</span><span class="diff-line del">-                        hidden_states, dst_type=torch.float8_e4m3fn, scale_alg=DynamicMXQuantScaleAlg.CEIL</span><span class="diff-line del">-                    )</span><span class="diff-line del">-            hidden_states = get_pcp_group().all_gather(</span><span class="diff-line del">-                hidden_states,</span><span class="diff-line del">-                dim=0,</span><span class="diff-line del">-            )</span><span class="diff-line del">-            router_logits = get_pcp_group().all_gather(</span><span class="diff-line del">-                router_logits,</span><span class="diff-line del">-                dim=0,</span><span class="diff-line del">-            )</span><span class="diff-line add">+            pcp_group = get_pcp_group()</span><span class="diff-line add">+            hidden_states = pcp_group.all_gather(hidden_states, dim=0)</span><span class="diff-line add">+            router_logits = pcp_group.all_gather(router_logits, dim=0)</span><span class="diff-line ctx">             if pertoken_scale is not None:</span><span class="diff-line del">-                pertoken_scale = get_pcp_group().all_gather(pertoken_scale, dim=0)</span><span class="diff-line add">+                pertoken_scale = pcp_group.all_gather(pertoken_scale, dim=0)</span><span class="diff-line ctx"> </span><span class="diff-line ctx">         return MoEPrepareOutput(</span><span class="diff-line ctx">             hidden_states=hidden_states,</span></pre>
+          </div>
+        </div>
+
+        <!-- TAB 4: routed_experts.py -->
+        <div id="tab-routed" class="tab-panel">
+          <div class="file-card">
+            <div class="file-head">
+              <span class="file-path">vllm_ascend/ops/fused_moe/routed_experts.py</span>
+              <span class="file-stats"><span class="stat-add">+83</span> <span class="stat-del">-33</span> · 优化点 3b</span>
+            </div>
+            <div class="file-note">
+              <strong>核心意图：</strong>在 <code>AscendRoutedExperts</code> 中统一实现两项能力：① 将 <code>QuantType.W4A8MXFP</code> 纳入 <code>is_pcp_allgather</code> 预量化门控并补齐 <code>or lora_context is not None</code> 回退守卫；② 入口提前 <code>router is None</code> 校验，保留 4 项核心通用守卫 <code>_can_pre_route_pcp(router)</code>（<code>dp_size == 1</code>、<code>max_tokens_across_pcp &gt; 0</code>、精确 <code>AscendFusedTopKRouter</code> / <code>AscendGroupedTopKRouter</code>、<code>router.eplb_state is None</code>），在 <code>forward_impl()</code> 中统一计算单次 <code>pad_size = max(0, _EXTRA_CTX.max_tokens_across_pcp - num_source_tokens)</code> 后直接调用多态接口 <code>router.route_local(..., pad_size=pad_size, input_ids=input_ids)</code> 与 <code>prepare_finalize.prepare_pcp_pre_routed(..., pad_size=pad_size)</code>，聚合后依次调用 <code>router.capture_fn(topk_ids)</code> 与 <code>_select_experts(hidden_states=None, router_logits=None, ..., pre_routed=(topk_weights, topk_ids))</code> 内联复用全部后处理钩子（同时保留独立的 <code>AscendRoutedExperts._select_experts</code> 语义）。
+            </div>
+            <pre class="diff-code"><span class="diff-line hunk">@@ -505,18 +505,24 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]</span><span class="diff-line ctx"> </span><span class="diff-line ctx">     def _select_experts(</span><span class="diff-line ctx">         self,</span><span class="diff-line del">-        hidden_states: torch.Tensor,</span><span class="diff-line del">-        router_logits: torch.Tensor,</span><span class="diff-line add">+        hidden_states: torch.Tensor | None,</span><span class="diff-line add">+        router_logits: torch.Tensor | None,</span><span class="diff-line ctx">         enable_force_load_balance: bool,</span><span class="diff-line ctx">         input_ids: torch.Tensor | None = None,</span><span class="diff-line add">+        *,</span><span class="diff-line cmt">💡 中文注释：为 _select_experts() 增加 keyword-only 参数 pre_routed，允许传入已聚合好的 (topk_weights, topk_ids) 并直通复用下游全部后处理逻辑</span><span class="diff-line add">+        pre_routed: tuple[torch.Tensor, torch.Tensor] | None = None,</span><span class="diff-line ctx">     ) -&gt; tuple[torch.Tensor, torch.Tensor]:</span><span class="diff-line ctx">         if self.router is None:</span><span class="diff-line ctx">             raise RuntimeError(&quot;AscendRoutedExperts requires a router for expert selection.&quot;)</span><span class="diff-line del">-        topk_weights, topk_ids = self.router._select_experts(</span><span class="diff-line del">-            hidden_states=hidden_states,</span><span class="diff-line del">-            router_logits=router_logits,</span><span class="diff-line del">-            input_ids=input_ids,</span><span class="diff-line del">-        )</span><span class="diff-line cmt">💡 中文注释：命中 pre_routed 时跳过 router._select_experts()，保留后续 mix_placement / enable_force_eplb / enable_force_load_balance 的统一执行路径（同时兼容 #21680 独立调用测试）</span><span class="diff-line add">+        if pre_routed is not None:</span><span class="diff-line add">+            topk_weights, topk_ids = pre_routed</span><span class="diff-line add">+        else:</span><span class="diff-line add">+            assert hidden_states is not None and router_logits is not None</span><span class="diff-line add">+            topk_weights, topk_ids = self.router._select_experts(</span><span class="diff-line add">+                hidden_states=hidden_states,</span><span class="diff-line add">+                router_logits=router_logits,</span><span class="diff-line add">+                input_ids=input_ids,</span><span class="diff-line add">+            )</span><span class="diff-line ctx">         num_shared_experts = self.n_shared_experts</span><span class="diff-line ctx">         if num_shared_experts is None:</span><span class="diff-line ctx">             num_shared_experts = 0</span><span class="diff-line hunk">@@ -555,6 +561,15 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]</span><span class="diff-line ctx"> </span><span class="diff-line ctx">         return topk_weights, topk_ids</span><span class="diff-line ctx"> </span><span class="diff-line cmt">💡 中文注释：仅保留 4 项行独立性必需的核心通用守卫（dp_size==1、max_tokens_across_pcp&gt;0、精确 Fused/Grouped Router、router.eplb_state is None），无模型/量化硬编码且非 SP 下自然兼容 TP&gt;1</span><span class="diff-line add">+    def _can_pre_route_pcp(self, router: FusedMoERouter) -&gt; bool:</span><span class="diff-line add">+        &quot;&quot;&quot;Return whether row-wise TopK routing can run locally before PCP all-gather.&quot;&quot;&quot;</span><span class="diff-line add">+        return (</span><span class="diff-line add">+            self.moe_config.dp_size == 1</span><span class="diff-line add">+            and _EXTRA_CTX.max_tokens_across_pcp &gt; 0</span><span class="diff-line add">+            and type(router) in (AscendFusedTopKRouter, AscendGroupedTopKRouter)</span><span class="diff-line add">+            and router.eplb_state is None</span><span class="diff-line add">+        )</span><span class="diff-line add">+</span><span class="diff-line ctx">     def forward_impl(</span><span class="diff-line ctx">         self,</span><span class="diff-line ctx">         *,</span><span class="diff-line hunk">@@ -580,39 +595,74 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]</span><span class="diff-line ctx">             sync_lora_context(self.quant_method, lora_context)</span><span class="diff-line ctx"> </span><span class="diff-line ctx">         num_source_tokens = hidden_states.shape[0]</span><span class="diff-line del">-        prepare_quant_type = self.quant_type</span><span class="diff-line del">-        if (</span><span class="diff-line del">-            prepare_quant_type in (QuantType.W8A8, QuantType.W8A8MXFP)</span><span class="diff-line del">-            and isinstance(moe_comm_method, AllGatherCommImpl)</span><span class="diff-line cmt">💡 中文注释：将 router is None 校验提前至 forward_impl() 入口，并抽取 is_pcp_allgather 复用于预量化门控与本地预路由判定</span><span class="diff-line add">+        router = self.router</span><span class="diff-line add">+        if router is None:</span><span class="diff-line add">+            raise RuntimeError(&quot;AscendRoutedExperts requires a router for expert selection.&quot;)</span><span class="diff-line add">+        is_pcp_allgather = (</span><span class="diff-line add">+            isinstance(moe_comm_method, AllGatherCommImpl)</span><span class="diff-line ctx">             and self.moe_config.pcp_size &gt; 1</span><span class="diff-line ctx">             and not self.moe_config.is_sequence_parallel</span><span class="diff-line add">+        )</span><span class="diff-line add">+        prepare_quant_type = self.quant_type</span><span class="diff-line add">+        if (</span><span class="diff-line add">+            is_pcp_allgather</span><span class="diff-line cmt">💡 中文注释：扩展 #22230 的预量化守卫至 QuantType.W4A8MXFP，并补齐 or lora_context is not None 回退条件确保 LoRA 始终读取未量化浮点激活</span><span class="diff-line add">+            and prepare_quant_type in (QuantType.W8A8, QuantType.W8A8MXFP, QuantType.W4A8MXFP)</span><span class="diff-line ctx">             and (</span><span class="diff-line ctx">                 self.apply_router_weight_on_input</span><span class="diff-line add">+                or lora_context is not None</span><span class="diff-line ctx">                 # Subclasses can override expert selection and read activation values.</span><span class="diff-line del">-                or type(self.router) not in (AscendFusedTopKRouter, AscendGroupedTopKRouter)</span><span class="diff-line add">+                or type(router) not in (AscendFusedTopKRouter, AscendGroupedTopKRouter)</span><span class="diff-line ctx">             )</span><span class="diff-line ctx">         ):</span><span class="diff-line ctx">             prepare_quant_type = QuantType.NONE</span><span class="diff-line del">-        prepare_output = moe_comm_method.prepare(</span><span class="diff-line del">-            hidden_states=hidden_states,</span><span class="diff-line del">-            router_logits=router_logits,</span><span class="diff-line del">-            # The SP model wrapper already shards and gathers the MoE sequence.</span><span class="diff-line del">-            replace_allreduce=self.moe_config.is_sequence_parallel,</span><span class="diff-line del">-            quant_type=prepare_quant_type,</span><span class="diff-line del">-        )</span><span class="diff-line del">-        hidden_states = prepare_output.hidden_states</span><span class="diff-line del">-        router_logits = prepare_output.router_logits</span><span class="diff-line del">-        mc2_mask = prepare_output.mc2_mask</span><span class="diff-line del">-        padded_hidden_states_shape = prepare_output.padded_hidden_states_shape</span><span class="diff-line del">-        pertoken_scale = prepare_output.pertoken_scale</span><span class="diff-line del">-        if self.router is None:</span><span class="diff-line del">-            raise RuntimeError(&quot;AscendRoutedExperts requires a router for expert selection.&quot;)</span><span class="diff-line del">-        topk_weights, topk_ids = self._select_experts(</span><span class="diff-line del">-            hidden_states=hidden_states,</span><span class="diff-line del">-            router_logits=router_logits,</span><span class="diff-line del">-            enable_force_load_balance=enable_force_load_balance,</span><span class="diff-line del">-            input_ids=input_ids,</span><span class="diff-line del">-        )</span><span class="diff-line cmt">💡 中文注释：统一计算单次 pad_size，直接委派给 router.route_local(..., pad_size=pad_size)（多态覆盖 Fused / Grouped Router，消除 isinstance 分发与重复 pad 计算），再经 prepare_pcp_pre_routed(..., pad_size=pad_size) 按原生 dtype 完成预量化与各张量独立 all_gather</span><span class="diff-line add">+        if is_pcp_allgather and self._can_pre_route_pcp(router):</span><span class="diff-line add">+            assert isinstance(router, AscendGroupedTopKRouter)</span><span class="diff-line add">+            pad_size = max(0, _EXTRA_CTX.max_tokens_across_pcp - num_source_tokens)</span><span class="diff-line add">+            local_weights, local_ids = router.route_local(</span><span class="diff-line add">+                hidden_states,</span><span class="diff-line add">+                router_logits,</span><span class="diff-line add">+                pad_size=pad_size,</span><span class="diff-line add">+                input_ids=input_ids,</span><span class="diff-line add">+            )</span><span class="diff-line add">+            prepare_finalize = moe_comm_method.prepare_finalize</span><span class="diff-line add">+            assert isinstance(prepare_finalize, PrepareAndFinalizeWithAllGather)</span><span class="diff-line add">+            hidden_states, topk_weights, topk_ids, pertoken_scale = prepare_finalize.prepare_pcp_pre_routed(</span><span class="diff-line add">+                hidden_states=hidden_states,</span><span class="diff-line add">+                topk_weights=local_weights,</span><span class="diff-line add">+                topk_ids=local_ids,</span><span class="diff-line add">+                quant_type=prepare_quant_type,</span><span class="diff-line add">+                pad_size=pad_size,</span><span class="diff-line add">+            )</span><span class="diff-line add">+            mc2_mask = None</span><span class="diff-line add">+            padded_hidden_states_shape = None</span><span class="diff-line add">+            # Match BaseRouter._select_experts by capturing gathered logical IDs</span><span class="diff-line add">+            # before AscendRoutedExperts post-processing overrides them.</span><span class="diff-line cmt">💡 中文注释：严格对齐 BaseRouter._select_experts() 契约——在全局逻辑 ID 上先调用 capture_fn(topk_ids)，再经 _select_experts(hidden_states=None, router_logits=None, pre_routed=...) 统一执行后处理钩子</span><span class="diff-line add">+            if router.capture_fn is not None:</span><span class="diff-line add">+                router.capture_fn(topk_ids)</span><span class="diff-line add">+            topk_weights, topk_ids = self._select_experts(</span><span class="diff-line add">+                hidden_states=None,</span><span class="diff-line add">+                router_logits=None,</span><span class="diff-line add">+                enable_force_load_balance=enable_force_load_balance,</span><span class="diff-line add">+                pre_routed=(topk_weights, topk_ids),</span><span class="diff-line add">+            )</span><span class="diff-line cmt">💡 中文注释：不满足预路由守卫时完整保留标准 moe_comm_method.prepare() + _select_experts() 回退路径，行为与上游完全一致</span><span class="diff-line add">+        else:</span><span class="diff-line add">+            prepare_output = moe_comm_method.prepare(</span><span class="diff-line add">+                hidden_states=hidden_states,</span><span class="diff-line add">+                router_logits=router_logits,</span><span class="diff-line add">+                # The SP model wrapper already shards and gathers the MoE sequence.</span><span class="diff-line add">+                replace_allreduce=self.moe_config.is_sequence_parallel,</span><span class="diff-line add">+                quant_type=prepare_quant_type,</span><span class="diff-line add">+            )</span><span class="diff-line add">+            hidden_states = prepare_output.hidden_states</span><span class="diff-line add">+            mc2_mask = prepare_output.mc2_mask</span><span class="diff-line add">+            padded_hidden_states_shape = prepare_output.padded_hidden_states_shape</span><span class="diff-line add">+            pertoken_scale = prepare_output.pertoken_scale</span><span class="diff-line add">+            topk_weights, topk_ids = self._select_experts(</span><span class="diff-line add">+                hidden_states=hidden_states,</span><span class="diff-line add">+                router_logits=prepare_output.router_logits,</span><span class="diff-line add">+                enable_force_load_balance=enable_force_load_balance,</span><span class="diff-line add">+                input_ids=input_ids,</span><span class="diff-line add">+            )</span><span class="diff-line ctx">         self.ascend_pertoken_scale = pertoken_scale</span><span class="diff-line ctx">         self.ascend_mc2_mask = mc2_mask</span><span class="diff-line ctx">         try:</span><span class="diff-line hunk">@@ -628,7 +678,7 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]</span><span class="diff-line ctx">             self.ascend_pertoken_scale = None</span><span class="diff-line ctx">             self.ascend_mc2_mask = None</span><span class="diff-line ctx"> </span><span class="diff-line del">-        eplb_state = self.router.eplb_state</span><span class="diff-line cmt">💡 中文注释：复用入口已校验非空的局部变量 router，满足 mypy 类型收窄要求</span><span class="diff-line add">+        eplb_state = router.eplb_state</span><span class="diff-line ctx">         if eplb_state is not None:</span><span class="diff-line ctx">             # eplb_state imports vllm_ascend.ops.fused_moe at module scope, so a</span><span class="diff-line ctx">             # top-level import here would close an import cycle.</span></pre>
+          </div>
+        </div>
+
+        <!-- TAB 5: grouped_topk_router.py + fused_topk_router.py -->
+        <div id="tab-router" class="tab-panel">
+          <div class="file-card">
+            <div class="file-head">
+              <span class="file-path">vllm_ascend/ops/fused_moe/router/grouped_topk_router.py</span>
+              <span class="file-stats"><span class="stat-add">+13</span> <span class="stat-del">-0</span> · 优化点 3c-1</span>
+            </div>
+            <div class="file-note">
+              <strong>核心意图：</strong>在基类 <code>AscendGroupedTopKRouter</code> 上新增 <code>route_local(..., pad_size=pad_size, input_ids=input_ids)</code>：按统一 <code>pad_size</code> 对齐本地 <code>router_logits</code> 后直接调用 <code>_compute_routing()</code> 返回原生 dtype 的逻辑专家 ID 与权重，消除调用侧的 <code>isinstance</code> 分发。
+            </div>
+            <pre class="diff-code"><span class="diff-line hunk">@@ -76,6 +76,19 @@ class AscendGroupedTopKRouter(BaseRouter):</span><span class="diff-line ctx"> </span><span class="diff-line ctx">         return topk_weights</span><span class="diff-line ctx"> </span><span class="diff-line cmt">💡 中文注释：在基类 AscendGroupedTopKRouter 中下沉本地分片路由接口 route_local()：按调用方传入的 pad_size 对齐 router_logits 后直接调用 _compute_routing() 返回原生 dtype 的 (topk_weights, topk_ids)</span><span class="diff-line add">+    def route_local(</span><span class="diff-line add">+        self,</span><span class="diff-line add">+        hidden_states: torch.Tensor,</span><span class="diff-line add">+        router_logits: torch.Tensor,</span><span class="diff-line add">+        *,</span><span class="diff-line add">+        pad_size: int,</span><span class="diff-line add">+        input_ids: torch.Tensor | None = None,</span><span class="diff-line add">+    ) -&gt; tuple[torch.Tensor, torch.Tensor]:</span><span class="diff-line add">+        &quot;&quot;&quot;Route one local PCP shard and return logical expert IDs.&quot;&quot;&quot;</span><span class="diff-line add">+        if pad_size &gt; 0:</span><span class="diff-line add">+            router_logits = F.pad(router_logits, (0, 0, 0, pad_size))</span><span class="diff-line add">+        return self._compute_routing(hidden_states, router_logits, None, input_ids=input_ids)</span><span class="diff-line add">+</span><span class="diff-line ctx">     def _compute_routing(</span><span class="diff-line ctx">         self,</span><span class="diff-line ctx">         hidden_states: torch.Tensor,</span></pre>
+          </div>
+
+          <div class="file-card" style="margin-top: 16px;">
+            <div class="file-head">
+              <span class="file-path">vllm_ascend/ops/fused_moe/router/fused_topk_router.py</span>
+              <span class="file-stats"><span class="stat-add">+31</span> <span class="stat-del">-3</span> · 优化点 3c-2</span>
+            </div>
+            <div class="file-note">
+              <strong>核心意图：</strong>① 覆写 <code>AscendFusedTopKRouter.route_local(..., pad_size=pad_size, input_ids=input_ids)</code>，在对齐 <code>router_logits</code> 的同时为 DeepSeek-V4 哈希/视觉路由（<code>tid2eid</code> / <code>bias_vl</code>）对齐本地 <code>input_ids</code>，并传入 <code>prepare_input_ids=False</code> 跳过跨 PCP token ID 聚合；② 为 <code>_compute_routing()</code> 与 <code>_compute_native_routing()</code> 增加正向命名的 keyword-only 参数 <code>prepare_input_ids: bool = True</code>，在兼容 <code>#21680</code> DSpark 专家池分支与纯原生分支的同时实现默认零侵入透传。
+            </div>
+            <pre class="diff-code"><span class="diff-line hunk">@@ -195,6 +195,27 @@ class AscendFusedTopKRouter(AscendGroupedTopKRouter):</span><span class="diff-line ctx">             raise RuntimeError(&quot;Fused EPLB mapping requires an initialized expert replica routing table.&quot;)</span><span class="diff-line ctx">         return table</span><span class="diff-line ctx"> </span><span class="diff-line cmt">💡 中文注释：AscendFusedTopKRouter 覆写 route_local()——除对齐 router_logits 外，若开启 DeepSeek-V4 哈希/视觉路由（tid2eid / bias_vl）则同步对齐本地 input_ids，并传入 prepare_input_ids=False 跳过跨 PCP token ID 聚合</span><span class="diff-line add">+    def route_local(</span><span class="diff-line add">+        self,</span><span class="diff-line add">+        hidden_states: torch.Tensor,</span><span class="diff-line add">+        router_logits: torch.Tensor,</span><span class="diff-line add">+        *,</span><span class="diff-line add">+        pad_size: int,</span><span class="diff-line add">+        input_ids: torch.Tensor | None = None,</span><span class="diff-line add">+    ) -&gt; tuple[torch.Tensor, torch.Tensor]:</span><span class="diff-line add">+        &quot;&quot;&quot;Route one local PCP shard without gathering token IDs across PCP.&quot;&quot;&quot;</span><span class="diff-line add">+        if pad_size &gt; 0:</span><span class="diff-line add">+            router_logits = torch.nn.functional.pad(router_logits, (0, 0, 0, pad_size))</span><span class="diff-line add">+            if input_ids is not None and (self.tid2eid is not None or self.bias_vl is not None):</span><span class="diff-line add">+                input_ids = torch.nn.functional.pad(input_ids, (0, pad_size))</span><span class="diff-line add">+        return self._compute_routing(</span><span class="diff-line add">+            hidden_states,</span><span class="diff-line add">+            router_logits,</span><span class="diff-line add">+            None,</span><span class="diff-line add">+            input_ids=input_ids,</span><span class="diff-line add">+            prepare_input_ids=False,</span><span class="diff-line add">+        )</span><span class="diff-line add">+</span><span class="diff-line ctx">     def _compute_routing(</span><span class="diff-line ctx">         self,</span><span class="diff-line ctx">         hidden_states: torch.Tensor,</span><span class="diff-line hunk">@@ -202,16 +223,21 @@ class AscendFusedTopKRouter(AscendGroupedTopKRouter):</span><span class="diff-line ctx">         indices_type: torch.dtype | None,</span><span class="diff-line ctx">         *,</span><span class="diff-line ctx">         input_ids: torch.Tensor | None = None,</span><span class="diff-line cmt">💡 中文注释：为 _compute_routing() 与 _compute_native_routing() 增加正向命名的 keyword-only 参数 prepare_input_ids: bool = True（默认 True 零侵入），在 DSpark 专家池（#21680）与纯原生两条分支透传</span><span class="diff-line add">+        prepare_input_ids: bool = True,</span><span class="diff-line ctx">     ) -&gt; tuple[torch.Tensor, torch.Tensor]:</span><span class="diff-line ctx">         binding = self._expert_pool_binding</span><span class="diff-line ctx">         pool = binding.dspark_expert_pool if binding is not None else None</span><span class="diff-line ctx">         if pool is not None:</span><span class="diff-line ctx">             routed = pool.route(self, router_logits)</span><span class="diff-line ctx">             if not pool.has_native_rows:</span><span class="diff-line ctx">                 return routed</span><span class="diff-line del">-            native = self._compute_native_routing(hidden_states, router_logits, indices_type, input_ids=input_ids)</span><span class="diff-line add">+            native = self._compute_native_routing(</span><span class="diff-line add">+                hidden_states, router_logits, indices_type, input_ids=input_ids, prepare_input_ids=prepare_input_ids</span><span class="diff-line add">+            )</span><span class="diff-line ctx">             return pool.merge_native(routed, native)</span><span class="diff-line del">-        return self._compute_native_routing(hidden_states, router_logits, indices_type, input_ids=input_ids)</span><span class="diff-line add">+        return self._compute_native_routing(</span><span class="diff-line add">+            hidden_states, router_logits, indices_type, input_ids=input_ids, prepare_input_ids=prepare_input_ids</span><span class="diff-line add">+        )</span><span class="diff-line hunk">@@ -220,6 +246,7 @@ class AscendFusedTopKRouter(AscendGroupedTopKRouter):</span><span class="diff-line ctx">         indices_type: torch.dtype | None,</span><span class="diff-line ctx">         *,</span><span class="diff-line ctx">         input_ids: torch.Tensor | None = None,</span><span class="diff-line add">+        prepare_input_ids: bool = True,</span><span class="diff-line ctx">     ) -&gt; tuple[torch.Tensor, torch.Tensor]:</span><span class="diff-line hunk">@@ -238,7 +265,8 @@ class AscendFusedTopKRouter(AscendGroupedTopKRouter):</span><span class="diff-line ctx">             if self.tid2eid is not None or self.bias_vl is not None:</span><span class="diff-line ctx">                 if input_ids is None:</span><span class="diff-line ctx">                     raise ValueError(&quot;DeepSeek V4 vision/hash MoE routing requires input_ids.&quot;)</span><span class="diff-line cmt">💡 中文注释：仅在 prepare_input_ids=True 时执行 _prepare_routing_input_ids() 跨 PCP 聚合；本地预路由时直接消费已对齐的本地 input_ids</span><span class="diff-line del">-                input_ids = self._prepare_routing_input_ids(input_ids, router_logits.shape[0])</span><span class="diff-line add">+                if prepare_input_ids:</span><span class="diff-line add">+                    input_ids = self._prepare_routing_input_ids(input_ids, router_logits.shape[0])</span><span class="diff-line ctx">                 tid2eid_ones = self.tid2eid.to(torch.int32) if self.tid2eid is not None else None</span><span class="diff-line ctx">             else:</span><span class="diff-line ctx">                 input_ids = None</span></pre>
+          </div>
+        </div>
+
+        <!-- TAB 6: Unit Tests -->
+        <div id="tab-ut" class="tab-panel">
+          <div class="file-card">
+            <div class="file-head">
+              <span class="file-path">tests/ut/{attention,ops}/* (5 个单元测试文件 · 287 Passed + 266 Regression = 553 Passed · 100% Diff Coverage 73/73)</span>
+              <span class="file-stats"><span class="stat-add">+379</span> <span class="stat-del">-3</span> · mypy 3.10–3.12 / ruff / AST 门禁零报错</span>
+            </div>
+            <div class="file-note">
+              <strong>测试覆盖矩阵：</strong>所有 6 个生产文件的 <code>+197 / -69</code> 改动在 CPU 容器（<code>ascend/vllm-omni:v0.34.0-a5</code>，保持 A2 <code>_build_info</code> 一致性）实现 <strong>100% Diff Coverage（<code>73/73</code> 可执行行，<code>0</code> 缺失）</strong>，5 个单元测试文件合计 <code>+379 / -3</code>。定向 <strong>287 个 UT</strong> + 4 个回归套件（<code>test_dspark_pool_integration.py</code> 34 + <code>test_deepseek_v41_routing_ids.py</code> 13 + <code>test_fused_moe.py</code> 191 + <code>test_allgather_eplb.py</code> 28，合计 <strong>266 Passed</strong>）共计 <strong>553 Passed, 0 Failed</strong>。
+            </div>
+            <div style="padding: 16px 18px;">
+              <div class="table-wrap" style="margin-top:0;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>测试文件</th>
+                      <th>变更规模 / 结果</th>
+                      <th>新增 / 更新测试项</th>
+                      <th>验证的核心契约</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><code>tests/ut/attention/test_dsa_cp.py</code></td>
+                      <td class="num"><code>+1 / -2</code><br /><span class="badge-ok">32 passed</span></td>
+                      <td><code>test_cache_query_preparation_preserves_collectives</code></td>
+                      <td>断言集合通信序为 <code>["gather", "weights", "swa", ...]</code>，确认 O-Proj 权重聚合在全局缓存更新之前发射</td>
+                    </tr>
+                    <tr>
+                      <td><code>tests/ut/attention/test_dsa_v1.py</code></td>
+                      <td class="num"><code>+44 / -1</code><br /><span class="badge-ok">196 passed</span></td>
+                      <td><code>test_pcp_forward_updates_global_caches_before_local_attention</code><br /><code>test_dsa_forward_o_proj_input_reuse_and_release</code></td>
+                      <td>断言 <code>hidden &lt; weights &lt; cache</code> 顺序；参数化测试通过 <code>weakref.ref</code> 断言无 Padding 时零拷贝直传同一张量，有 Padding 时源张量在进入 <code>_forward_o_proj</code> 前已被原地重绑定并立即回收释放</td>
+                    </tr>
+                    <tr>
+                      <td><code>tests/ut/ops/test_moe_gating_map_router.py</code></td>
+                      <td class="num"><code>+18 / -0</code><br /><span class="badge-ok">14 passed</span></td>
+                      <td><code>test_prepare_input_ids_controls_routing_id_preparation</code></td>
+                      <td>参数化覆盖 <code>prepare_input_ids=True/False</code> 经 <code>_compute_routing</code> → <code>_compute_native_routing</code> 的完整透传：验证默认 <code>True</code> 照常调用 <code>_prepare_routing_input_ids()</code>，而 <code>False</code> 跳过聚合直接消费本地 <code>input_ids</code></td>
+                    </tr>
+                    <tr>
+                      <td><code>tests/ut/ops/test_prepare_finalize.py</code></td>
+                      <td class="num"><code>+82 / -0</code><br /><span class="badge-ok">11 passed</span></td>
+                      <td><code>test_allgather_pcp_pre_quant_and_pre_routed</code></td>
+                      <td>验证 <code>_prepare_with_dp_group()</code> 对 <code>W4A8MXFP</code> 触发 <code>DynamicMXQuantScaleAlg.CEIL</code> 预量化与 3 路原生 <code>pcp_group.all_gather</code>；验证 <code>prepare_pcp_pre_routed(..., pad_size=...)</code> 在量化与非量化场景下均按原生 dtype 独立聚合 <code>hidden_states</code>、<code>topk_weights</code>、<code>topk_ids</code> 与可选 <code>pertoken_scale</code></td>
+                    </tr>
+                    <tr>
+                      <td><code>tests/ut/ops/test_routed_experts.py</code></td>
+                      <td class="num"><code>+234 / -0</code><br /><span class="badge-ok">34 passed</span></td>
+                      <td><code>test_pcp_pre_route_local_topk_and_postprocess</code><br /><code>test_pcp_pre_route_guard_fallbacks</code><br /><code>test_forward_impl_requires_router</code><br /><code>test_pcp_w4a8mxfp_prepare_quant_type_guards</code></td>
+                      <td>完整覆盖 <code>AscendFusedTopKRouter.route_local</code>（带 Padding <code>tid2eid</code> / 空 <code>bias_vl</code>）与 <code>AscendGroupedTopKRouter.route_local</code>（经 <code>prepare_pcp_pre_routed(..., pad_size=...)</code> 原生 <code>bf16</code>/<code>int64</code> 聚合）、校验 <code>prepare_input_ids=False</code> 透传、聚合后经 <code>capture_fn</code> + <code>_select_experts(hidden_states=None, router_logits=None, ..., pre_routed=...)</code> 内联执行 <code>mix_placement</code> / <code>enable_force_eplb</code> / <code>enable_force_load_balance</code>（且不调用 <code>router._select_experts</code>）、全部 4 项 <code>_can_pre_route_pcp(router)</code> 回退守卫、前置 <code>router is None</code> <code>RuntimeError</code> 守卫以及 <code>W4A8MXFP</code> <code>prepare_quant_type</code> 守卫矩阵</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>
+        PR Walkthrough · <a href="https://github.com/vllm-project/vllm-ascend/pull/22872" target="_blank" rel="noopener">vllm-project/vllm-ascend#22872</a> · Commit <code>f326e505e</code> · 6 生产文件 +197/-69 · 5 单测文件 +379/-3 (287 passed + 266 regression = 553 passed · 73/73 100% Diff Cov)
+      </div>
+      <div>
+        纯静态零外部 CDN 单页渲染 · <a href="../index.html">返回 PR 索引页</a>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var tabBtns = document.querySelectorAll('.tab-btn');
+      var tabPanels = document.querySelectorAll('.tab-panel');
+      var diffContainer = document.getElementById('diffContainer');
+      var expandBtn = document.getElementById('expandAllBtn');
+      var expanded = false;
+
+      function activateTab(targetId) {
+        if (expanded) {
+          expanded = false;
+          diffContainer.classList.remove('expanded-all');
+          expandBtn.textContent = '展开全部文件';
+        }
+        tabBtns.forEach(function (btn) {
+          var isMatch = btn.getAttribute('data-tab') === targetId;
+          btn.classList.toggle('active', isMatch);
+          btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+        });
+        tabPanels.forEach(function (panel) {
+          panel.classList.toggle('active', panel.id === targetId);
+        });
+      }
+
+      tabBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          activateTab(btn.getAttribute('data-tab'));
+        });
+      });
+
+      expandBtn.addEventListener('click', function () {
+        expanded = !expanded;
+        diffContainer.classList.toggle('expanded-all', expanded);
+        expandBtn.textContent = expanded ? '切换回标签页视图' : '展开全部文件';
+      });
+    })();
+  </script>
+</body>
+</html>
