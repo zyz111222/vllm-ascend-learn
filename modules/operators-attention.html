@@ -9,7 +9,7 @@
 </head>
 <body class="vs-has-shell vs-page-module">
 <div class="val-shell">
-    <!-- Left Sticky TOC -->
+    <!-- On-This-Page TOC (positioned right by site-shell.css) -->
     <aside class="val-toc" aria-label="本章目录">
       <div class="val-toc-title">本模块导航</div>
       <ul>
@@ -21,37 +21,27 @@
       <div class="val-toc-sep"></div>
       <div class="val-toc-foot">
         源码对齐 <code>origin/main</code> (<code>5f81808e1</code>)<br />
-        含 2 个可交互数据流动画
+        含 2 套交互数据流动画
       </div>
     </aside>
 
     <!-- Main Column -->
     <main class="val-main">
-      <!-- Hero -->
+      <!-- Hero + 30s Intuition -->
       <section class="val-hero">
         <span class="val-kicker">Module 3A · Attention Operator Family (FIA / FA3 / MLA / DSA-SFA / GDN)</span>
         <h1>Attention 算子全家桶：从稠密分块、低秩压缩到稀疏选页与线性循环</h1>
         <p class="val-hero-lead">
-          大模型推理 40%~70% 的显存与时延都耗在 Attention。
-          vLLM-Ascend 不是只有单一内核，而是按「稠密基石 → 低秩压缩 → 稀疏选页 → 固定状态线性递推」四条战线，把昇腾 Cube 算力与 HBM 带宽同时逼近物理极限。
+          大模型推理 40%~70% 的显存与时延都耗在 Attention。vLLM-Ascend 按「稠密分块 → 低秩压缩 → 稀疏选页 → 固定状态递推」四条路线演进，把昇腾 Cube 算力与 HBM 带宽同时逼近物理极限。
         </p>
-        <div class="val-stat-grid">
-          <div class="val-stat">
-            <div class="val-stat-val">FIA / FA3</div>
-            <div class="val-stat-lbl">片上 Online Softmax + Paged KV 基石</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">&gt;90% 压缩</div>
-            <div class="val-stat-lbl">MLA 低秩 c_KV (512+64) + 权重吸收</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">Top-K + 16-row</div>
-            <div class="val-stat-lbl">DSA Indexer 选页 + PA_BSND 吃满 Cube</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">O(1) State</div>
-            <div class="val-stat-lbl">GDN 固定大小递归状态替代无限 KV</div>
-          </div>
+
+        <div class="val-tldr">
+          <div class="val-tldr-head">30 秒看懂这一章</div>
+          <ul class="val-tldr-list">
+            <li><strong>同一个公式，两阶段敌人完全相反：</strong>Prefill 怕 O(S²) 算力和中间分数矩阵撑爆显存；Decode 怕每吐 1 个字都要重搬全量历史 KV 的 HBM 带宽墙。</li>
+            <li><strong>四代架构演进，本质都在砍「搬运量」：</strong>FIA / FA3 把分数锁在片上不落盘；MLA 把 KV 压成 512+64 潜向量（省 &gt;90%）并靠权重吸收免展开；DSA / HiSparse 只挑 Top-K 热页算、冷页下沉主机；GDN 干脆用固定矩阵状态替换无限增长的 KV。</li>
+            <li><strong>算子必须长在硬件砖块上：</strong>昇腾 Cube 矩阵乘基本单位是 <code>16×16</code>，所以稀疏注意力要零拷贝重解释成 16-row <code>PA_BSND</code> 子页，省掉 8 倍无效搬运。</li>
+          </ul>
         </div>
       </section>
 
@@ -66,26 +56,24 @@
         </div>
 
         <div class="val-fp-banner tone-rose">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">物理矛盾</span>
           <div>
             <strong>为什么同一个 Attention 公式，Prefill 和 Decode 的瓶颈完全相反？</strong>
-            Prefill 一次性看整段输入，<code>Q·Kᵀ</code> 带来 O(S²) 算力与中间分数矩阵爆炸；Decode 每步只吐 1 个字，计算量极小，却要把整条历史 KV Cache 从 HBM 全量搬进片上，彻底沦为 HBM 带宽灾难！
+            Prefill 一次性看整段输入，<code>Q·Kᵀ</code> 带来 O(S²) 算力与中间矩阵爆炸。Decode 每步只吐 1 个字，却要搬完几十万历史 KV，沦为彻底的 HBM 带宽灾难。
           </div>
         </div>
 
         <div class="val-grid-2">
           <div class="val-card accent-rose">
-            <h3><span class="val-chip rose">敌人 ①</span> Prefill：O(S²) 算力与中间矩阵爆炸</h3>
+            <h3>敌人 ① · Prefill：O(S²) 中间分数爆炸</h3>
             <p>
-              长文本 S=128K 时，显式落盘注意力权重矩阵 <code>[H, S, S]</code> 会瞬间撑爆显存。
-              所有现代内核（FIA / FA3）的第一步，都是用分块 + Online Softmax 让中间分数绝不写回 HBM。
+              长文本 S=128K 时，把完整的注意力分数矩阵写回 HBM 会瞬间撑爆显存。现代融合核（FIA / FA3）第一步就是用分块与 Online Softmax，让中间分数绝不离开片上缓冲。
             </p>
           </div>
           <div class="val-card accent-amber">
-            <h3><span class="val-chip amber">敌人 ②</span> Decode：全量历史 KV 的 HBM 带宽灾难</h3>
+            <h3>敌人 ② · Decode：全量 KV 带宽灾难</h3>
             <p>
-              每吐 1 个新 Token，Query 只有 1 行，却要读完前面几万到几十万 Token 的历史 K/V。
-              算术强度极低、Cube 单元大片空转——后续 MLA、DSA/HiSparse 与 GDN 的全部创新，本质都在砍「每步搬多少历史 KV」！
+              每生成一个新字，Query 只有 1 行，却要扫描前面几万到几十万历史 K/V。Cube 单元大片空转——MLA、DSA / HiSparse 与 GDN 的全部创新，本质都在砍每步要搬多少历史 KV。
             </p>
           </div>
         </div>
@@ -97,38 +85,38 @@
                 <th>算子家族</th>
                 <th>解决的物理瓶颈</th>
                 <th>KV / 状态形态</th>
-                <th>Decode 单步 HBM 访存</th>
-                <th>典型代表模型</th>
+                <th>Decode 单步访存</th>
+                <th>代表模型</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><span class="val-chip blue">FIA / FA3</span><br />稠密融合基石</td>
-                <td>消除 O(S²) 中间落盘 + 消除连续显存碎片</td>
+                <td>FIA / FA3（稠密基石）</td>
+                <td>消除 O(S²) 中间落盘与连续显存碎片</td>
                 <td>Paged KV <code>[num_blk, blk, N_kv, D]</code></td>
                 <td>O(S · N_kv · D) 全量扫描</td>
-                <td>Qwen2.5 / Qwen3 / Llama 等标准 GQA</td>
+                <td>Qwen2.5 / Qwen3 / Llama</td>
               </tr>
               <tr>
-                <td><span class="val-chip emerald">MLA</span><br />低秩潜向量</td>
-                <td>KV Cache 显存与带宽压降 &gt;90%</td>
+                <td>MLA（低秩潜向量）</td>
+                <td>KV 显存与带宽压降 &gt;90%</td>
                 <td>压缩 <code>c_KV(512) + k_rope(64)</code></td>
                 <td>O(S · 576)，权重吸收免展开</td>
                 <td>DeepSeek-V2 / V3 / R1 / Kimi</td>
               </tr>
               <tr>
-                <td><span class="val-chip violet">DSA / SFA / HiSparse</span><br />动态稀疏选页</td>
-                <td>超长上下文 (128K~262K) 全扫太慢 + HBM 装不下</td>
-                <td>Indexer 轻量索引 + Top-K 稀疏 <code>c_KV</code> (16-row 子页)</td>
+                <td>DSA / SFA / HiSparse</td>
+                <td>128K~262K 全扫太慢 + HBM 装不下</td>
+                <td>Indexer 索引 + Top-K 16-row 子页</td>
                 <td>O(k · 576)，k ≪ S（如 2048）</td>
-                <td>DeepSeek-V3.2 / V4.1 稀疏注意力</td>
+                <td>DeepSeek-V3.2 / V4.1</td>
               </tr>
               <tr>
-                <td><span class="val-chip amber">GDN</span><br />Gated DeltaNet</td>
-                <td>彻底消灭随序列线性增长的 KV Cache</td>
-                <td>固定大小矩阵状态 <code>S_t: [H, D_k, D_v]</code></td>
+                <td>GDN（Gated DeltaNet）</td>
+                <td>彻底消灭随序列线性膨胀的 KV Cache</td>
+                <td>固定矩阵状态 <code>S_t: [H, D_k, D_v]</code></td>
                 <td>O(1) 常数访存与常数显存</td>
-                <td>Qwen3-Next 等线性+全注意力混合模型</td>
+                <td>Qwen3-Next 等混合模型</td>
               </tr>
             </tbody>
           </table>
@@ -146,41 +134,10 @@
         </div>
 
         <div class="val-fp-banner">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">形象类比</span>
           <div>
-            <strong>FIA/FA3 把「算盘」搬到书桌上做分块，MLA 则直接把「账本」压缩成 1/10 薄的摘要本。</strong>
-            更绝的是 MLA 的权重吸收（Weight Absorption）：利用矩阵结合律 <code>(q·W_UKᵀ)·c_KV</code>，Decode 全程只乘小潜向量 <code>c_KV</code>，绝不把全量 K/V 还原回显存！
-          </div>
-        </div>
-
-        <div class="val-grid-2">
-          <div class="val-card accent-blue">
-            <h3><span class="val-chip blue">FIA</span> 昇腾标准融合注意力后端</h3>
-            <p>
-              <code>AscendAttentionBackend</code> 封装 <code>npu_fused_infer_attention_score</code> / <code>v2</code>，单核统一承接 Prefill、Decode 与 Chunked 混批。
-              配合 <code>TND</code>（变长紧凑无 Padding 排布）与 <code>npu_scatter_pa_kv_cache</code>，跳过所有无效零填充，直接查 Paged Block Table 算分。
-            </p>
-          </div>
-          <div class="val-card accent-blue">
-            <h3><span class="val-chip blue">FA3</span> 设备侧 Tiling 与批不变性</h3>
-            <p>
-              <code>flash_attention_v3.py</code>（<code>AscendFlashAttentionBackend</code>）引入设备侧调度元数据 <code>get_scheduler_metadata()</code> 与 <code>flash_attn_with_kvcache</code> 精细切分 Split-K。
-              <code>fa3_v1.py</code>（<code>AscendFABackend</code>）则进一步支持 <code>supports_batch_invariance</code>，保证变批下数值确定性。
-            </p>
-          </div>
-          <div class="val-card accent-emerald">
-            <h3><span class="val-chip emerald">MLA 压缩</span> 512+64 潜向量直砍 &gt;90% KV</h3>
-            <p>
-              传统 MHA 128 头每 Token 需存 <code>2 × 128 × 128 = 32768</code> 个标量；MLA 只把 KV 压成 512 维 <code>c_KV</code> 外加 64 维解耦 <code>k_rope</code>（共 576 维）。
-              每 Token 仅占 1152 B（BF16），同等 HBM 下并发请求数直接暴涨一个数量级。
-            </p>
-          </div>
-          <div class="val-card accent-violet">
-            <h3><span class="val-chip violet">权重吸收</span> Decode 绝不还原全量 K/V</h3>
-            <p>
-              Prefill 阶段大矩阵计算占优，直接用 <code>c_KV · W_UK / W_UV</code> 还原成标准多头算高效 FlashAttn。
-              Decode 阶段反过来：提前用 <code>npu_transpose_batchmatmul</code> 把 <code>W_UK</code> 吸收到 Q 侧，用 <code>[B, N, 512]</code> 直接点积压缩缓存 <code>c_KV</code>，再把输出乘 <code>W_UV</code> 还原。
-            </p>
+            <strong>FIA/FA3 把算盘搬到桌上做分块，MLA 则直接把账本压薄成 1/10 的摘要本。</strong>
+            更巧的是权重吸收（Weight Absorption）：借矩阵结合律 <code>(q·W_UKᵀ)·c_KV</code>，Decode 全程只算小潜向量 <code>c_KV</code>，绝不把全量 K/V 还原回显存。
           </div>
         </div>
 
@@ -225,47 +182,46 @@
                 <text x="20" y="24" font-size="12" font-weight="750" fill="#1d4ed8">模式 1 · 标准 GQA + FIA / FA3（Paged KV 全量扫描）</text>
 
                 <g id="fia-q" class="val-svg-node">
-                  <rect x="24" y="54" width="160" height="86" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
-                  <text x="104" y="80" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">Query (Decode)</text>
-                  <text x="104" y="100" text-anchor="middle" font-size="11" font-family="monospace" fill="#1d4ed8">[B, 1, N_q=64, 128]</text>
-                  <text x="104" y="122" text-anchor="middle" font-size="10.5" fill="#475569">QKNorm + RoPE 融合出片上</text>
+                  <rect x="24" y="54" width="164" height="86" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+                  <text x="106" y="80" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">Query (Decode)</text>
+                  <text x="106" y="100" text-anchor="middle" font-size="10.8" font-family="monospace" fill="#1d4ed8">[B, 1, N_q=64, 128]</text>
+                  <text x="106" y="122" text-anchor="middle" font-size="10.2" fill="#475569">QKNorm + RoPE 出片上</text>
                 </g>
 
                 <g id="fia-bt" class="val-svg-node">
-                  <rect x="24" y="170" width="160" height="74" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
-                  <text x="104" y="196" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">Paged Block Table</text>
-                  <text x="104" y="216" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#b45309">block_size = 128</text>
-                  <text x="104" y="233" text-anchor="middle" font-size="10" fill="#64748b">按页拼装零碎片物理块</text>
+                  <rect x="24" y="170" width="164" height="74" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                  <text x="106" y="196" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">Paged Block Table</text>
+                  <text x="106" y="216" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#b45309">block_size = 128</text>
+                  <text x="106" y="233" text-anchor="middle" font-size="10" fill="#64748b">按页拼装零碎片物理块</text>
                 </g>
 
                 <g id="fia-kv" class="val-svg-node">
-                  <rect x="248" y="48" width="286" height="196" rx="12" fill="#fff1f2" stroke="#be123c" stroke-width="1.8" />
-                  <text x="391" y="72" text-anchor="middle" font-size="13" font-weight="750" fill="#9f1239">HBM 历史 Paged KV Cache（全量读取）</text>
-                  <text x="391" y="91" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#be123c">K+V: [S_hist, 2, N_kv=8, D=128]</text>
-                  <!-- Dense KV blocks visual -->
+                  <rect x="246" y="48" width="292" height="196" rx="12" fill="#fff1f2" stroke="#be123c" stroke-width="1.8" />
+                  <text x="392" y="72" text-anchor="middle" font-size="13" font-weight="750" fill="#9f1239">HBM 历史 Paged KV（全量读取）</text>
+                  <text x="392" y="91" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#be123c">K+V: [S_hist, 2, N_kv=8, D=128]</text>
                   <rect x="268" y="106" width="44" height="44" rx="5" fill="#fecdd3" stroke="#be123c" />
                   <rect x="318" y="106" width="44" height="44" rx="5" fill="#fecdd3" stroke="#be123c" />
                   <rect x="368" y="106" width="44" height="44" rx="5" fill="#fecdd3" stroke="#be123c" />
                   <rect x="418" y="106" width="44" height="44" rx="5" fill="#fecdd3" stroke="#be123c" />
-                  <rect x="468" y="106" width="46" height="44" rx="5" fill="#fecdd3" stroke="#be123c" />
+                  <rect x="468" y="106" width="48" height="44" rx="5" fill="#fecdd3" stroke="#be123c" />
                   <text x="290" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#881337">K0/V0</text>
                   <text x="340" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#881337">K1/V1</text>
                   <text x="390" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#881337">K2/V2</text>
                   <text x="440" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#881337">...</text>
-                  <text x="491" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#881337">Kn/Vn</text>
-                  <rect x="268" y="164" width="246" height="22" rx="6" fill="#be123c" />
-                  <text x="391" y="179" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">每 Token KV = 4,096 B (GQA-8, BF16)</text>
-                  <text x="391" y="206" text-anchor="middle" font-size="10.5" fill="#881337">S=64K 单层单请求读 256 MB · 全部块都要扫一遍</text>
-                  <text x="391" y="226" text-anchor="middle" font-size="10" font-family="monospace" fill="#64748b">layout: TND / BNSD · scatter_pa_kv_cache</text>
+                  <text x="492" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#881337">Kn/Vn</text>
+                  <rect x="266" y="164" width="252" height="22" rx="6" fill="#be123c" />
+                  <text x="392" y="179" text-anchor="middle" font-size="10.4" font-weight="700" fill="#ffffff">每 Token KV = 4,096 B (GQA-8, BF16)</text>
+                  <text x="392" y="206" text-anchor="middle" font-size="10.2" fill="#881337">S=64K 单层单请求读 256 MB · 全部块扫一遍</text>
+                  <text x="392" y="226" text-anchor="middle" font-size="10" font-family="monospace" fill="#64748b">TND / BNSD · scatter_pa_kv_cache</text>
                 </g>
 
                 <g id="fia-core" class="val-svg-node">
                   <rect x="614" y="64" width="184" height="148" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="706" y="92" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">FIA / FA3 融合核</text>
-                  <text x="706" y="114" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#1d4ed8">npu_fused_infer_attn_v2</text>
-                  <rect x="632" y="128" width="148" height="32" rx="7" fill="#dbeafe" stroke="#93c5fd" />
+                  <text x="706" y="114" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#1d4ed8">fused_infer_attn_v2</text>
+                  <rect x="630" y="128" width="152" height="32" rx="7" fill="#dbeafe" stroke="#93c5fd" />
                   <text x="706" y="148" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">UB 分块 Online Softmax</text>
-                  <text x="706" y="180" text-anchor="middle" font-size="10.5" fill="#475569">Q·Kᵀ 驻留片上不落 HBM</text>
+                  <text x="706" y="180" text-anchor="middle" font-size="10.4" fill="#475569">Q·Kᵀ 驻留片上不落 HBM</text>
                   <text x="706" y="198" text-anchor="middle" font-size="10" fill="#64748b">FA3 支持 Split-K 均衡</text>
                 </g>
 
@@ -276,13 +232,12 @@
                   <text x="899" y="166" text-anchor="middle" font-size="10" fill="#475569">→ O_proj</text>
                 </g>
 
-                <path id="fia-e1" class="val-svg-edge" d="M 184 96 C 225 96, 560 32, 614 96" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#att1-arr-blue)" />
-                <path id="fia-e2" class="val-svg-edge" d="M 184 206 L 246 206" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#att1-arr-amber)" />
-                <path id="fia-e3" class="val-svg-edge" d="M 534 140 L 612 140" fill="none" stroke="#be123c" stroke-width="3.2" marker-end="url(#att1-arr-rose)" />
-                <text x="573" y="130" text-anchor="middle" font-size="10" font-weight="750" fill="#be123c">100% 满带宽</text>
+                <path id="fia-e1" class="val-svg-edge" d="M 188 96 C 225 96, 560 32, 614 96" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#att1-arr-blue)" />
+                <path id="fia-e2" class="val-svg-edge" d="M 188 206 L 244 206" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#att1-arr-amber)" />
+                <path id="fia-e3" class="val-svg-edge" d="M 538 140 L 612 140" fill="none" stroke="#be123c" stroke-width="3.2" marker-end="url(#att1-arr-rose)" />
+                <text x="575" y="130" text-anchor="middle" font-size="10" font-weight="750" fill="#be123c">100% 满带宽</text>
                 <path id="fia-e4" class="val-svg-edge" d="M 798 138 L 836 138" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#att1-arr-emerald)" />
 
-                <!-- Bottom Bandwidth Comparison Strip -->
                 <rect x="24" y="264" width="936" height="32" rx="8" fill="#f1f5f9" stroke="#cbd5e1" />
                 <text x="38" y="284" font-size="11" font-weight="750" fill="#334155">Decode 单 Token 历史 KV 搬运对比：</text>
                 <rect x="246" y="272" width="580" height="16" rx="5" fill="#be123c" />
@@ -294,48 +249,47 @@
                 <text x="20" y="24" font-size="12" font-weight="750" fill="#047857">模式 2 · MLA（低秩潜向量 c_KV + 权重吸收，Decode 不还原全量 K/V）</text>
 
                 <g id="mla-q" class="val-svg-node">
-                  <rect x="24" y="50" width="184" height="114" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
-                  <text x="116" y="74" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">权重吸收 Q 投影</text>
-                  <text x="116" y="95" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#1d4ed8">q_absorb = q_nope · W_UKᵀ</text>
-                  <text x="116" y="114" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#6d28d9">shape: [B, N=128, 512]</text>
-                  <text x="116" y="135" text-anchor="middle" font-size="10" fill="#475569">+ 解耦 q_rope: [B, 128, 64]</text>
-                  <text x="116" y="152" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#64748b">npu_mla_prolog_v3</text>
+                  <rect x="24" y="50" width="188" height="114" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+                  <text x="118" y="74" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">权重吸收 Q 投影</text>
+                  <text x="118" y="95" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#1d4ed8">q_abs = q_nope · W_UKᵀ</text>
+                  <text x="118" y="114" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#6d28d9">shape: [B, N=128, 512]</text>
+                  <text x="118" y="135" text-anchor="middle" font-size="10" fill="#475569">+ 解耦 q_rope: [B, 128, 64]</text>
+                  <text x="118" y="152" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#64748b">npu_mla_prolog_v3</text>
                 </g>
 
                 <g id="mla-kv" class="val-svg-node">
                   <rect x="266" y="64" width="246" height="162" rx="12" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
                   <text x="389" y="88" text-anchor="middle" font-size="13" font-weight="750" fill="#065f46">HBM 压缩潜向量缓存</text>
                   <text x="389" y="107" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#047857">[S_hist, 1, 512 + 64]</text>
-                  <!-- Slim bar inside -->
                   <rect x="288" y="122" width="160" height="32" rx="6" fill="#a7f3d0" stroke="#047857" />
                   <text x="368" y="142" text-anchor="middle" font-size="11" font-weight="750" fill="#064e3b">c_KV (512 维共享)</text>
                   <rect x="454" y="122" width="38" height="32" rx="6" fill="#ddd6fe" stroke="#6d28d9" />
-                  <text x="473" y="142" text-anchor="middle" font-size="9.5" font-weight="750" fill="#4c1d95">64</text>
-                  <text x="389" y="176" text-anchor="middle" font-size="10.5" font-weight="700" fill="#047857">全 128 头共享这 1 条 576 维向量！</text>
-                  <text x="389" y="196" text-anchor="middle" font-size="10" fill="#475569">比同头数 MHA 省 &gt;93% 显存</text>
-                  <text x="389" y="213" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#64748b">npu_kv_rmsnorm_rope_cache</text>
+                  <text x="473" y="142" text-anchor="middle" font-size="9.8" font-weight="750" fill="#4c1d95">64</text>
+                  <text x="389" y="176" text-anchor="middle" font-size="10.5" font-weight="700" fill="#047857">全 128 头共享这 1 条 576 维向量</text>
+                  <text x="389" y="196" text-anchor="middle" font-size="10.2" fill="#475569">比同头数 MHA 省 &gt;93% 显存</text>
+                  <text x="389" y="213" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#64748b">kv_rmsnorm_rope_cache</text>
                 </g>
 
                 <g id="mla-core" class="val-svg-node">
                   <rect x="574" y="64" width="184" height="148" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="666" y="92" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">Absorbed MLA 核</text>
-                  <text x="666" y="114" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#1d4ed8">Score = q_abs·c_KVᵀ</text>
-                  <text x="666" y="132" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#6d28d9">      + q_rope·k_ropeᵀ</text>
+                  <text x="666" y="114" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#1d4ed8">Score = q_abs·c_KVᵀ</text>
+                  <text x="666" y="132" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#6d28d9">      + q_rope·k_ropeᵀ</text>
                   <rect x="590" y="146" width="152" height="30" rx="7" fill="#dbeafe" stroke="#93c5fd" />
-                  <text x="666" y="165" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">输出仍在潜空间 [128, 512]</text>
-                  <text x="666" y="196" text-anchor="middle" font-size="10" fill="#475569">全流程零 K/V 展开写回</text>
+                  <text x="666" y="165" text-anchor="middle" font-size="10.4" font-weight="700" fill="#1e40af">输出仍在潜空间 [128, 512]</text>
+                  <text x="666" y="196" text-anchor="middle" font-size="10.2" fill="#475569">全流程零 K/V 展开写回</text>
                 </g>
 
                 <g id="mla-uv" class="val-svg-node">
                   <rect x="802" y="76" width="156" height="124" rx="11" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
                   <text x="880" y="102" text-anchor="middle" font-size="12.5" font-weight="750" fill="#4c1d95">后置 W_UV 还原</text>
-                  <text x="880" y="124" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#6d28d9">out = O_lat · W_UV</text>
-                  <text x="880" y="144" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#1e3a8a">[B, 128, 128]</text>
+                  <text x="880" y="124" text-anchor="middle" font-size="10.4" font-family="monospace" fill="#6d28d9">out = O_lat · W_UV</text>
+                  <text x="880" y="144" text-anchor="middle" font-size="10.4" font-family="monospace" fill="#1e3a8a">[B, 128, 128]</text>
                   <text x="880" y="168" text-anchor="middle" font-size="10" fill="#475569">transpose_batchmatmul</text>
                   <text x="880" y="185" text-anchor="middle" font-size="10" fill="#475569">→ O_proj 输出</text>
                 </g>
 
-                <path id="mla-e1" class="val-svg-edge" d="M 208 92 C 260 34, 530 34, 574 96" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#att1-arr-blue)" />
+                <path id="mla-e1" class="val-svg-edge" d="M 212 92 C 260 34, 530 34, 574 96" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#att1-arr-blue)" />
                 <path id="mla-e2" class="val-svg-edge" d="M 512 145 L 572 145" fill="none" stroke="#047857" stroke-width="2.4" marker-end="url(#att1-arr-emerald)" />
                 <text x="542" y="135" text-anchor="middle" font-size="10" font-weight="750" fill="#047857">仅读 576 维</text>
                 <path id="mla-e3" class="val-svg-edge" d="M 758 138 L 800 138" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#att1-arr-violet)" />
@@ -352,25 +306,24 @@
                 <text x="20" y="24" font-size="12" font-weight="750" fill="#6d28d9">模式 3 · DSA / SFA + HiSparse（Indexer 粗筛 Top-K + 16-row PA_BSND 紧凑打包）</text>
 
                 <g id="dsa-idx" class="val-svg-node">
-                  <rect x="24" y="48" width="186" height="106" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
-                  <text x="117" y="72" text-anchor="middle" font-size="13" font-weight="750" fill="#92400e">Lightning Indexer</text>
-                  <text x="117" y="92" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#b45309">低维量化打分 → Top-K</text>
-                  <text x="117" y="112" text-anchor="middle" font-size="10.5" fill="#475569">从 262K 历史中仅挑 2048 token</text>
-                  <text x="117" y="132" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#64748b">fused_lightning_indexer_manage</text>
+                  <rect x="24" y="48" width="188" height="106" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                  <text x="118" y="72" text-anchor="middle" font-size="13" font-weight="750" fill="#92400e">Lightning Indexer</text>
+                  <text x="118" y="92" text-anchor="middle" font-size="10.4" font-family="monospace" fill="#b45309">低维量化打分 → Top-K</text>
+                  <text x="118" y="112" text-anchor="middle" font-size="10.2" fill="#475569">262K 历史仅挑 2048 词</text>
+                  <text x="118" y="132" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#64748b">lightning_indexer_manage</text>
                 </g>
 
                 <g id="dsa-pool" class="val-svg-node">
-                  <rect x="24" y="172" width="186" height="72" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
-                  <text x="117" y="196" text-anchor="middle" font-size="12" font-weight="750" fill="#065f46">HiSparse 冷热分级池</text>
-                  <text x="117" y="214" text-anchor="middle" font-size="10" fill="#047857">冷页放 Host DRAM · 热页驻 HBM</text>
-                  <text x="117" y="232" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#64748b">sfa_hisparse.py · 层间预取</text>
+                  <rect x="24" y="172" width="188" height="72" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
+                  <text x="118" y="196" text-anchor="middle" font-size="12" font-weight="750" fill="#065f46">HiSparse 冷热分级池</text>
+                  <text x="118" y="214" text-anchor="middle" font-size="10.2" fill="#047857">冷页放 Host · 热页驻 HBM</text>
+                  <text x="118" y="232" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#64748b">sfa_hisparse · 层间预取</text>
                 </g>
 
                 <g id="dsa-pack" class="val-svg-node">
-                  <rect x="268" y="54" width="268" height="186" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
-                  <text x="402" y="78" text-anchor="middle" font-size="13" font-weight="750" fill="#4c1d95">Top-K 稀疏页 + 16-row PA_BSND</text>
-                  <text x="402" y="97" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#6d28d9">128-row 存储页 → 8 × 16-row 子页</text>
-                  <!-- Sparse selection grid -->
+                  <rect x="268" y="54" width="272" height="186" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="404" y="78" text-anchor="middle" font-size="13" font-weight="750" fill="#4c1d95">Top-K 稀疏页 + 16-row PA_BSND</text>
+                  <text x="404" y="97" text-anchor="middle" font-size="10.4" font-family="monospace" fill="#6d28d9">128-row 存储页 → 8 × 16-row 子页</text>
                   <rect x="288" y="110" width="28" height="28" rx="4" fill="#e2e8f0" stroke="#94a3b8" />
                   <rect x="322" y="110" width="28" height="28" rx="4" fill="#7c3aed" stroke="#4c1d95" />
                   <rect x="356" y="110" width="28" height="28" rx="4" fill="#e2e8f0" stroke="#94a3b8" />
@@ -382,19 +335,19 @@
                   <text x="438" y="128" text-anchor="middle" font-size="9.5" font-weight="750" fill="#ffffff">16r</text>
                   <text x="506" y="128" text-anchor="middle" font-size="9.5" font-weight="750" fill="#ffffff">16r</text>
                   <rect x="288" y="150" width="232" height="32" rx="7" fill="#ede9fe" stroke="#c4b5fd" />
-                  <text x="404" y="170" text-anchor="middle" font-size="10.5" font-weight="750" fill="#5b21b6">16 行对齐刚好吃满昇腾 Cube 16×16 砖块！</text>
-                  <text x="402" y="202" text-anchor="middle" font-size="10" fill="#475569">95%+ 无关历史直接跳过，零无效搬运</text>
-                  <text x="402" y="220" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#64748b">PR #22716 / #23855 · _view_cache_as_operator_pages</text>
+                  <text x="404" y="170" text-anchor="middle" font-size="10.4" font-weight="750" fill="#5b21b6">16 行对齐吃满昇腾 Cube 16×16 砖块</text>
+                  <text x="404" y="202" text-anchor="middle" font-size="10.2" fill="#475569">95%+ 无关历史跳过，零无效搬运</text>
+                  <text x="404" y="220" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#64748b">PR #22716 / #23855 · 零拷贝子页视图</text>
                 </g>
 
                 <g id="dsa-sfa" class="val-svg-node">
                   <rect x="596" y="64" width="184" height="148" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="688" y="92" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">Sparse Flash MLA</text>
-                  <text x="688" y="114" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#1d4ed8">npu_sparse_flash_attn</text>
+                  <text x="688" y="114" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#1d4ed8">npu_sparse_flash_attn</text>
                   <rect x="614" y="128" width="148" height="32" rx="7" fill="#dbeafe" stroke="#93c5fd" />
                   <text x="688" y="148" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e40af">仅算 k=2048 稀疏页</text>
-                  <text x="688" y="180" text-anchor="middle" font-size="10.5" fill="#475569">复杂度 O(k) 与总长度解耦</text>
-                  <text x="688" y="198" text-anchor="middle" font-size="10" fill="#64748b">支持 C8/MXFP 混合量化 KV</text>
+                  <text x="688" y="180" text-anchor="middle" font-size="10.4" fill="#475569">复杂度 O(k) 与总长解耦</text>
+                  <text x="688" y="198" text-anchor="middle" font-size="10" fill="#64748b">支持 C8/MXFP 量化 KV</text>
                 </g>
 
                 <g id="dsa-out" class="val-svg-node">
@@ -404,17 +357,17 @@
                   <text x="890" y="166" text-anchor="middle" font-size="10" fill="#475569">262K 稳态低时延</text>
                 </g>
 
-                <path id="dsa-e1" class="val-svg-edge" d="M 210 102 L 266 102" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#att1-arr-amber)" />
-                <text x="238" y="92" text-anchor="middle" font-size="9.5" font-weight="750" fill="#b45309">Top-K ID</text>
-                <path id="dsa-e2" class="val-svg-edge" d="M 210 206 L 266 196" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#att1-arr-emerald)" />
-                <path id="dsa-e3" class="val-svg-edge" d="M 536 140 L 594 140" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#att1-arr-violet)" />
+                <path id="dsa-e1" class="val-svg-edge" d="M 212 102 L 266 102" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#att1-arr-amber)" />
+                <text x="239" y="92" text-anchor="middle" font-size="9.5" font-weight="750" fill="#b45309">Top-K ID</text>
+                <path id="dsa-e2" class="val-svg-edge" d="M 212 206 L 266 196" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#att1-arr-emerald)" />
+                <path id="dsa-e3" class="val-svg-edge" d="M 540 140 L 594 140" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#att1-arr-violet)" />
                 <path id="dsa-e4" class="val-svg-edge" d="M 780 138 L 820 138" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#att1-arr-blue)" />
 
                 <rect x="24" y="264" width="936" height="32" rx="8" fill="#f1f5f9" stroke="#cbd5e1" />
                 <text x="38" y="284" font-size="11" font-weight="750" fill="#334155">Decode 单步 HBM 搬运 (S=128K, k=2048)：</text>
                 <rect x="278" y="272" width="22" height="16" rx="4" fill="#6d28d9" />
                 <rect x="300" y="272" width="526" height="16" rx="4" fill="#e2e8f0" />
-                <text x="840" y="284" font-size="11" font-weight="800" font-family="monospace" fill="#6d28d9">~1.6% vs 全量 MLA!</text>
+                <text x="840" y="284" font-size="11" font-weight="800" font-family="monospace" fill="#6d28d9">~1.6% vs 全量 MLA</text>
               </g>
 
               <!-- ===== GROUP 4: GDN (Gated DeltaNet Linear Attention) ===== -->
@@ -424,32 +377,32 @@
                 <g id="gdn-in" class="val-svg-node">
                   <rect x="24" y="64" width="184" height="148" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="116" y="90" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">短卷积 + 门控投影</text>
-                  <text x="116" y="112" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#1d4ed8">CausalConv1d → q, k, v</text>
-                  <text x="116" y="132" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#b45309">g (衰减门), β (写入率)</text>
+                  <text x="116" y="112" text-anchor="middle" font-size="10.4" font-family="monospace" fill="#1d4ed8">CausalConv1d → q,k,v</text>
+                  <text x="116" y="132" text-anchor="middle" font-size="10.4" font-family="monospace" fill="#b45309">g (衰减门), β (写入率)</text>
                   <text x="116" y="156" text-anchor="middle" font-size="10" fill="#475569">fused_gdn_gating.py</text>
-                  <text x="116" y="176" text-anchor="middle" font-size="10" fill="#64748b">无 Paged KV Cache！</text>
+                  <text x="116" y="176" text-anchor="middle" font-size="10" fill="#64748b">无需 Paged KV Cache</text>
                 </g>
 
                 <g id="gdn-state" class="val-svg-node">
-                  <rect x="274" y="54" width="240" height="170" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="2" />
-                  <text x="394" y="80" text-anchor="middle" font-size="13" font-weight="750" fill="#92400e">固定大小 Recurrent State</text>
-                  <text x="394" y="100" text-anchor="middle" font-size="11" font-family="monospace" fill="#b45309">S_t: [B, H, D_k, D_v]</text>
-                  <rect x="304" y="114" width="180" height="48" rx="8" fill="#fef3c7" stroke="#f59e0b" />
-                  <text x="394" y="134" text-anchor="middle" font-size="10.5" font-weight="750" fill="#78350f">S_t = exp(g)·S_{t-1}</text>
-                  <text x="394" y="152" text-anchor="middle" font-size="10.5" font-weight="750" fill="#78350f">    + β·k_tᵀ(v_t - S_{t-1}·k_t)</text>
-                  <text x="394" y="184" text-anchor="middle" font-size="10.5" font-weight="700" fill="#047857">无论上下文 1K 还是 1M，体积恒定！</text>
-                  <text x="394" y="204" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#64748b">Delta 规则：先遗忘旧记忆再写差值</text>
+                  <rect x="274" y="54" width="242" height="170" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="2" />
+                  <text x="395" y="80" text-anchor="middle" font-size="13" font-weight="750" fill="#92400e">固定大小 Recurrent State</text>
+                  <text x="395" y="100" text-anchor="middle" font-size="11" font-family="monospace" fill="#b45309">S_t: [B, H, D_k, D_v]</text>
+                  <rect x="294" y="114" width="202" height="48" rx="8" fill="#fef3c7" stroke="#f59e0b" />
+                  <text x="395" y="134" text-anchor="middle" font-size="10.2" font-weight="750" fill="#78350f">S_t = exp(g)·S_{t-1}</text>
+                  <text x="395" y="152" text-anchor="middle" font-size="10.2" font-weight="750" fill="#78350f">  + β·k_tᵀ(v_t - S_{t-1}·k_t)</text>
+                  <text x="395" y="184" text-anchor="middle" font-size="10.4" font-weight="700" fill="#047857">无论上下文 1K 或 1M，体积恒定</text>
+                  <text x="395" y="204" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#64748b">Delta 规则：先遗忘再写差值</text>
                 </g>
 
                 <g id="gdn-kern" class="val-svg-node">
-                  <rect x="578" y="64" width="204" height="148" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
+                  <rect x="576" y="64" width="208" height="148" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="680" y="90" text-anchor="middle" font-size="13" font-weight="750" fill="#1e3a8a">双路径 NPU 融合核</text>
-                  <rect x="594" y="104" width="172" height="40" rx="7" fill="#dbeafe" stroke="#93c5fd" />
-                  <text x="680" y="121" text-anchor="middle" font-size="10" font-weight="750" fill="#1e40af">Prefill: npu_chunk_gated_delta_rule</text>
-                  <text x="680" y="136" text-anchor="middle" font-size="9.5" fill="#1d4ed8">分块矩阵并行，吃满 Cube</text>
-                  <rect x="594" y="154" width="172" height="40" rx="7" fill="#ecfdf5" stroke="#a7f3d0" />
-                  <text x="680" y="171" text-anchor="middle" font-size="10" font-weight="750" fill="#065f46">Decode: npu_recurrent_gated_delta</text>
-                  <text x="680" y="186" text-anchor="middle" font-size="9.5" fill="#047857">单步原地更新 S_t，O(1) 访存</text>
+                  <rect x="590" y="104" width="180" height="40" rx="7" fill="#dbeafe" stroke="#93c5fd" />
+                  <text x="680" y="121" text-anchor="middle" font-size="9.8" font-weight="750" fill="#1e40af">Prefill: chunk_gated_delta</text>
+                  <text x="680" y="136" text-anchor="middle" font-size="9.6" fill="#1d4ed8">分块矩阵并行，吃满 Cube</text>
+                  <rect x="590" y="154" width="180" height="40" rx="7" fill="#ecfdf5" stroke="#a7f3d0" />
+                  <text x="680" y="171" text-anchor="middle" font-size="9.8" font-weight="750" fill="#065f46">Decode: recurrent_gated_delta</text>
+                  <text x="680" y="186" text-anchor="middle" font-size="9.6" fill="#047857">单步原地更新 S_t，O(1) 访存</text>
                 </g>
 
                 <g id="gdn-out" class="val-svg-node">
@@ -460,10 +413,10 @@
                 </g>
 
                 <path id="gdn-e1" class="val-svg-edge" d="M 208 138 L 272 138" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#att1-arr-blue)" />
-                <path id="gdn-e2" class="val-svg-edge" d="M 514 138 L 576 138" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#att1-arr-amber)" />
-                <path id="gdn-e3" class="val-svg-edge" d="M 680 212 C 680 244, 394 244, 394 226" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#att1-arr-emerald)" />
-                <text x="537" y="246" text-anchor="middle" font-size="9.5" font-weight="750" fill="#047857">原地写回 S_t (零显存增长)</text>
-                <path id="gdn-e4" class="val-svg-edge" d="M 782 138 L 822 138" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#att1-arr-emerald)" />
+                <path id="gdn-e2" class="val-svg-edge" d="M 516 138 L 574 138" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#att1-arr-amber)" />
+                <path id="gdn-e3" class="val-svg-edge" d="M 680 212 C 680 244, 395 244, 395 226" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#att1-arr-emerald)" />
+                <text x="537" y="246" text-anchor="middle" font-size="9.6" font-weight="750" fill="#047857">原地写回 S_t (零显存增长)</text>
+                <path id="gdn-e4" class="val-svg-edge" d="M 784 138 L 822 138" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#att1-arr-emerald)" />
 
                 <rect x="24" y="264" width="936" height="32" rx="8" fill="#f1f5f9" stroke="#cbd5e1" />
                 <text x="38" y="284" font-size="11" font-weight="750" fill="#334155">Decode 单步 HBM 搬运复杂度：</text>
@@ -474,6 +427,33 @@
             </svg>
           </div>
           <div class="val-readout" data-val-readout></div>
+        </div>
+
+        <div class="val-grid-2">
+          <div class="val-card accent-blue">
+            <h3>1. FIA · 昇腾标准稠密融合核</h3>
+            <p>
+              单核统一承接 Prefill、Decode 与 Chunked 混批。配合变长无填充的 TND 排布和分散写入核，跳过所有零填充，直接查 Paged 块表算分。
+            </p>
+          </div>
+          <div class="val-card accent-blue">
+            <h3>2. FA3 · 设备侧切分与批不变性</h3>
+            <p>
+              引入设备侧调度元数据与精细 Split-K 切分，更好均衡长尾序列。<code>fa3_v1</code> 后端进一步支持批不变性，保证不同拼批组合下的数值确定性。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3>3. MLA · 512+64 潜向量直砍 &gt;90% KV</h3>
+            <p>
+              128 头标准 MHA 每 Token 要存 32,768 个标量；MLA 只存 512 维共享潜向量外加 64 维位置编码（共 576 维，BF16 仅 1,152 B），并发上限立涨一个量级。
+            </p>
+          </div>
+          <div class="val-card accent-violet">
+            <h3>4. 权重吸收 · Decode 绝不展开全量 K/V</h3>
+            <p>
+              Prefill 算力富余，直接还原多头走高效矩阵乘。Decode 反过来，先把 <code>W_UK</code> 吸收到 Q 侧直接点积压缩缓存，算完再乘 <code>W_UV</code> 还原多头。
+            </p>
+          </div>
         </div>
       </section>
 
@@ -488,34 +468,10 @@
         </div>
 
         <div class="val-fp-banner tone-violet">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">形象类比</span>
           <div>
-            <strong>写 20 万字论文时，你不会每写一个字都重读全书，而是先翻目录挑出最相关的 3 页再精读。</strong>
-            DSA / SFA 用极轻量的 <code>Lightning Indexer</code> 当目录选出 Top-K 关键页，再用 <code>Sparse Flash MLA</code> 精算；而 HiSparse 顺势把冷页卸到便宜的 Host DRAM，仅在 HBM 留热页与 Staging！
-          </div>
-        </div>
-
-        <div class="val-grid-3">
-          <div class="val-card accent-amber">
-            <h3><span class="val-chip amber">粗筛目录</span> Lightning Indexer</h3>
-            <p>
-              用极低维度量化向量快速扫全量历史索引，挑出每个 Query 最相关的 <code>top_k</code>（如 2048）个历史 Token。
-              对应 Ascend C 算子 <code>fused_lightning_indexer_manage</code> / <code>fused_quant_lightning_indexer_manage</code>，甚至可在辅助流上与主计算重叠（<code>dsv4_dsa_overlap_stream</code>）。
-            </p>
-          </div>
-          <div class="val-card accent-violet">
-            <h3><span class="val-chip violet">16-row PA_BSND</span> 为什么必须 16 行对齐？</h3>
-            <p>
-              昇腾 AI Core 的 Cube 矩阵乘基本砖块是 <code>16 × 16</code>！若物理页高达 128 行，挑中 1 个稀疏 Token 却被迫搬运整页 128 行，87.5% 算力与带宽全浪费。
-              通过 <code>_view_cache_as_operator_pages</code> 零拷贝重解释（<code>gcd(576, 128)=64</code> 对齐），按 16-row <code>PA_BSND</code> 紧凑打包喂进 SFA，既吃满 Cube 又砍掉 8 倍无效搬运（演进自 PR <code>#21892</code> / <code>#22716</code> / <code>#23855</code>）。
-            </p>
-          </div>
-          <div class="val-card accent-emerald">
-            <h3><span class="val-chip emerald">冷热分层</span> HiSparse 卸载与预取</h3>
-            <p>
-              <code>AscendHiSparseImpl</code>（<code>sfa_hisparse.py</code>）在算第 L 层 SFA 时，同步根据第 L+1 层 Indexer 选出的缺页 ID（<code>hisparse_resolve_residency</code>），异步从 Host DRAM 预取至 HBM Staging 缓冲。
-              超长上下文显存瓶颈彻底打破，并可与 PCP 组合分担超长 Prefill（PR <code>#21892</code> / <code>#23855</code> / <code>#23346</code>）。
-            </p>
+            <strong>写 20 万字长文时，不会每写一个字都重读全书，而是先翻目录挑最相关的 3 页精读。</strong>
+            DSA / SFA 用极轻量的 Lightning Indexer 当目录挑出 Top-K 关键页再精算；HiSparse 顺势把冷页卸到便宜的 Host 内存，HBM 只留热页和预取缓冲。
           </div>
         </div>
 
@@ -556,7 +512,7 @@
                 <text x="94" y="58" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">① Q 投影与拆解</text>
                 <text x="94" y="78" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">q_nope [B,128,128]</text>
                 <text x="94" y="95" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">q_rope [B,128,64]</text>
-                <text x="94" y="114" text-anchor="middle" font-size="9.5" fill="#475569">mla_preprocess 一步出</text>
+                <text x="94" y="114" text-anchor="middle" font-size="9.6" fill="#475569">mla_preprocess 一步出</text>
               </g>
 
               <g id="sd-n4" class="val-svg-node">
@@ -564,7 +520,7 @@
                 <text x="459" y="58" text-anchor="middle" font-size="12.5" font-weight="750" fill="#4c1d95">④ 权重吸收 &amp; 16-row</text>
                 <text x="459" y="78" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">q_abs = q_nope·W_UKᵀ</text>
                 <text x="459" y="95" text-anchor="middle" font-size="10" font-family="monospace" fill="#4c1d95">KV view: 16-row PA_BSND</text>
-                <text x="459" y="114" text-anchor="middle" font-size="9.5" fill="#475569">对齐 Cube 16×16 砖块</text>
+                <text x="459" y="114" text-anchor="middle" font-size="9.6" fill="#475569">对齐 Cube 16×16 砖块</text>
               </g>
 
               <g id="sd-n5" class="val-svg-node">
@@ -572,7 +528,7 @@
                 <text x="689" y="58" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">⑤ SFA Cube 算分</text>
                 <text x="689" y="78" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">npu_sparse_flash_attn</text>
                 <text x="689" y="95" text-anchor="middle" font-size="10" font-family="monospace" fill="#047857">O_lat: [B, 128, 512]</text>
-                <text x="689" y="114" text-anchor="middle" font-size="9.5" fill="#475569">仅算 Top-K 页 Online Softmax</text>
+                <text x="689" y="114" text-anchor="middle" font-size="9.6" fill="#475569">仅算 Top-K 页 Online Softmax</text>
               </g>
 
               <g id="sd-n6" class="val-svg-node">
@@ -580,48 +536,48 @@
                 <text x="889" y="58" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">⑥ W_UV + O_proj</text>
                 <text x="889" y="78" text-anchor="middle" font-size="10" font-family="monospace" fill="#047857">O_lat · W_UV</text>
                 <text x="889" y="95" text-anchor="middle" font-size="10" font-family="monospace" fill="#1e3a8a">out: [B, 7168]</text>
-                <text x="889" y="114" text-anchor="middle" font-size="9.5" fill="#475569">还原多头并投影输出</text>
+                <text x="889" y="114" text-anchor="middle" font-size="9.6" fill="#475569">还原多头并投影输出</text>
               </g>
 
               <!-- Row 2: Indexer & Paged KV Path -->
               <g id="sd-n2" class="val-svg-node">
                 <rect x="140" y="188" width="206" height="98" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
                 <text x="243" y="212" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">② Indexer Top-K 选页</text>
-                <text x="243" y="232" text-anchor="middle" font-size="10" font-family="monospace" fill="#b45309">q_idx · k_idxᵀ → topk_indices</text>
+                <text x="243" y="232" text-anchor="middle" font-size="10" font-family="monospace" fill="#b45309">q_idx · k_idxᵀ → topk_idx</text>
                 <text x="243" y="250" text-anchor="middle" font-size="10" font-family="monospace" fill="#64748b">[B, 1, k=2048] (int32)</text>
-                <text x="243" y="270" text-anchor="middle" font-size="9.5" fill="#475569">从 128K 历史筛出 &lt;2% 关键页</text>
+                <text x="243" y="270" text-anchor="middle" font-size="9.6" fill="#475569">从 128K 历史筛出 &lt;2% 关键页</text>
               </g>
 
               <g id="sd-n3" class="val-svg-node">
                 <rect x="404" y="188" width="224" height="98" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
                 <text x="516" y="212" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">③ 查块表取压缩 c_KV</text>
                 <text x="516" y="232" text-anchor="middle" font-size="10" font-family="monospace" fill="#047857">c_KV: [num_subblk, 16, 1, 576]</text>
-                <text x="516" y="250" text-anchor="middle" font-size="10" fill="#047857">热页直读 HBM · 缺页读 Staging</text>
-                <text x="516" y="270" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#64748b">hisparse_resolve_residency</text>
+                <text x="516" y="250" text-anchor="middle" font-size="10.2" fill="#047857">热页直读 HBM · 缺页读 Staging</text>
+                <text x="516" y="270" text-anchor="middle" font-size="9.6" font-family="monospace" fill="#64748b">hisparse_resolve_residency</text>
               </g>
 
               <g id="sd-host" class="val-svg-node">
                 <rect x="688" y="196" width="268" height="82" rx="11" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="5 4" stroke-width="1.6" />
                 <text x="822" y="220" text-anchor="middle" font-size="12" font-weight="750" fill="#334155">Host DRAM 冷池（HiSparse 可选）</text>
-                <text x="822" y="240" text-anchor="middle" font-size="10" fill="#475569">完整冷历史驻留主机大内存</text>
-                <text x="822" y="260" text-anchor="middle" font-size="10" font-family="monospace" fill="#6d28d9">异步预取 Layer L+1 缺页 → 掩盖 PCIe/UB</text>
+                <text x="822" y="240" text-anchor="middle" font-size="10.2" fill="#475569">完整冷历史驻留主机大内存</text>
+                <text x="822" y="260" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#6d28d9">异步预取 Layer L+1 缺页隐藏搬运</text>
               </g>
 
               <!-- Flow Edges -->
               <path id="sd-e1" class="val-svg-edge" d="M 168 80 L 364 80" fill="none" stroke="#1d4ed8" stroke-width="2.2" marker-end="url(#att2-arr-blue)" />
-              <text x="266" y="70" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1d4ed8">q_nope + q_rope</text>
+              <text x="266" y="70" text-anchor="middle" font-size="9.8" font-weight="700" fill="#1d4ed8">q_nope + q_rope</text>
 
               <path id="sd-e2" class="val-svg-edge" d="M 94 126 L 94 236 L 138 236" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#att2-arr-amber)" />
-              <text x="64" y="178" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b45309">q_idx</text>
+              <text x="64" y="178" text-anchor="middle" font-size="9.8" font-weight="700" fill="#b45309">q_idx</text>
 
               <path id="sd-e3" class="val-svg-edge" d="M 346 236 L 402 236" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#att2-arr-amber)" />
-              <text x="374" y="226" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b45309">Top-K</text>
+              <text x="374" y="226" text-anchor="middle" font-size="9.8" font-weight="700" fill="#b45309">Top-K</text>
 
               <path id="sd-e-host" class="val-svg-edge" d="M 688 236 L 630 236" fill="none" stroke="#047857" stroke-width="2" marker-end="url(#att2-arr-emerald)" />
-              <text x="659" y="226" text-anchor="middle" font-size="9" font-weight="700" fill="#047857">预取</text>
+              <text x="659" y="226" text-anchor="middle" font-size="9.5" font-weight="700" fill="#047857">预取</text>
 
               <path id="sd-e4" class="val-svg-edge" d="M 480 188 L 480 128" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#att2-arr-violet)" />
-              <text x="530" y="162" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6d28d9">16-row 子页索引</text>
+              <text x="534" y="162" text-anchor="middle" font-size="9.8" font-weight="700" fill="#6d28d9">16-row 子页索引</text>
 
               <path id="sd-e5" class="val-svg-edge" d="M 552 80 L 604 80" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#att2-arr-violet)" />
 
@@ -632,10 +588,31 @@
           <div class="val-readout" data-val-readout></div>
         </div>
 
+        <div class="val-grid-3">
+          <div class="val-card accent-amber">
+            <h3>1. Lightning Indexer 粗筛目录</h3>
+            <p>
+              用极低维度的量化索引向量快扫全部历史，挑出最相关的 2048 个位置。大批量下可挂在辅助流上与主计算重叠，算力不到全量的 5%。
+            </p>
+          </div>
+          <div class="val-card accent-violet">
+            <h3>2. 16-row PA_BSND 硬件对齐</h3>
+            <p>
+              昇腾 Cube 基本计算砖块是 <code>16×16</code>。把 128 行物理页零拷贝切视为 16 行子页（满足 <code>gcd(576, 128)=64</code> 对齐），避免挑中 1 个词却被迫搬 128 行，省下 8 倍无效搬运。
+            </p>
+          </div>
+          <div class="val-card accent-emerald">
+            <h3>3. HiSparse 冷热分层预取</h3>
+            <p>
+              算第 L 层稀疏注意力时，顺手拿第 L+1 层 Indexer 的缺页清单从 Host DRAM 异步预取进 Staging 缓冲。彻底打破超长文 HBM 容量墙，还能与 PCP 组合加速超长 Prefill。
+            </p>
+          </div>
+        </div>
+
         <div class="val-callout info">
-          <strong>PR 实战脉络（注意区分主干基线与定制 PR）：</strong>
-          <code>origin/main (5f81808e1)</code> 已集成 <code>sfa_v1.py</code>、<code>dsa_v41.py</code> 与 <code>sfa_hisparse.py</code> 基础能力；围绕 DSV4.1 极致性能，社区/团队进一步通过
-          <strong>PR #21892</strong>（HiSparse + PCP 协同）、<strong>PR #22716</strong>（16-row 子页 <code>PA_BSND</code> 零拷贝打包）、<strong>PR #23855</strong>（动态 SWA 打包与单层 Ring 拆解）与 <strong>PR #23346</strong>（A5 小批量 Eager 下 DSA/共享专家多流动态门控）持续打磨。
+          <strong>PR 演进脉络（区分主干基线与定制优化）：</strong>
+          <code>origin/main (5f81808e1)</code> 已集成 <code>sfa_v1.py</code>、<code>dsa_v41.py</code> 与 <code>sfa_hisparse.py</code> 基础能力。<br />
+          针对 DSV4.1 极致性能，后续由 <strong>PR #21892</strong>（HiSparse + PCP 协同）、<strong>PR #22716</strong>（16-row <code>PA_BSND</code> 零拷贝打包）、<strong>PR #23855</strong>（动态 SWA 打包与单层 Ring 拆解）与 <strong>PR #23346</strong>（A5 小批量 Eager 多流门控）持续推进。
         </div>
       </section>
 
@@ -650,63 +627,62 @@
         </div>
 
         <div class="val-fp-banner tone-amber">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">形象类比</span>
           <div>
-            <strong>为什么 Qwen3-Next 等新模型把 75% 的层换成 GDN，只留 25% 标准 Attention？</strong>
-            GDN 把整段历史折叠进一张固定大小的矩阵「笔记本」<code>S_t</code>：每来新词按门控擦掉旧墨水、写入新差值（Delta Rule），Decode 显存与访存永远 O(1)；再靠少量全注意力层兜底精确长距检索！
+            <strong>为什么 Qwen3-Next 等混合模型把 75% 的层换成 GDN，只留 25% 标准 Attention？</strong>
+            GDN 把全部历史折叠进一本固定厚度的矩阵笔记本 <code>S_t</code>：每来新词按门控擦掉旧内容、写入新差值，Decode 显存永远 O(1)；再留少量全注意力层兜底长距精确检索。
           </div>
         </div>
 
         <div class="val-grid-3">
           <div class="val-card accent-amber">
-            <h3><span class="val-chip amber">Prefill 分块</span> npu_chunk_gated_delta_rule</h3>
+            <h3>Prefill · 分块矩阵并行</h3>
             <p>
-              线性递推看似只能串行，但把长序列按块切分后，块内可用 WY 变换改成矩阵乘并行计算。
-              <code>gdn.py</code> 调用 <code>torch_npu.npu_chunk_gated_delta_rule</code> 吃满 Cube，同时支持 <code>shard_gdn_heads_over_pcp()</code> 沿 PCP 切头。
+              线性递推看似只能串行，但按块切分后可用 WY 变换改成矩阵乘并行吃满 Cube。昇腾后端调用分块融合核，并支持沿 PCP 切分注意力头。
             </p>
           </div>
           <div class="val-card accent-emerald">
-            <h3><span class="val-chip emerald">Decode 递推</span> npu_recurrent_gated_delta_rule</h3>
+            <h3>Decode · O(1) 原地递推</h3>
             <p>
-              生成阶段只读 1 份固定大小状态 <code>S_{t-1}</code>，原地融合更新为 <code>S_t</code> 并输出 <code>y_t</code>，耗时与历史长度完全无关。
-              同时支持 <code>gdn_recoverssm_commit.py</code> / <code>verify.py</code> 配合投机解码回滚状态！
+              吐字时只读 1 份固定大小状态 <code>S_{t-1}</code> 并原地更新为 <code>S_t</code>，耗时与历史长度完全无关。同时配套了投机解码专用的状态校验与回滚机制。
             </p>
           </div>
           <div class="val-card accent-blue">
-            <h3><span class="val-chip blue">混部元数据</span> AscendGDNAttentionBackend</h3>
+            <h3>混部调度与图捕获</h3>
             <p>
-              <code>gdn_attn_builder.py</code> 专门拆分同一批次里的 Prefill 段、Decode 段与 SpecDecode 段（<code>_split_gdn_batch</code>），并与 <code>CausalConv1d</code> 状态统一纳入 MRv2 状态表与 ACLGraph 静态地址。
+              专属元数据构建器自动拆分同批次中的 Prefill、Decode 与投机段。同时把 <code>CausalConv1d</code> 和递推状态统一纳入 MRv2 静态显存，无缝兼容 ACLGraph。
             </p>
           </div>
         </div>
 
-        <div class="val-anchors">
-          <div class="val-anchors-head">
-            <span class="val-anchors-title">origin/main 源码实证锚点</span>
-            <span class="val-anchors-commit">commit 5f81808e1</span>
+        <details class="val-source-drawer">
+          <summary>
+            <span class="val-source-tag">源码锚点</span>
+            <span>origin/main (5f81808e1) · FIA / FA3 / MLA / SFA / DSA / HiSparse / GDN（8 处）</span>
+            <span class="val-source-hint">点击展开</span>
+          </summary>
+          <div class="val-source-body">
+            <ul class="val-anchor-list">
+              <li><span class="val-path">vllm_ascend/attention/attention_v1.py</span> <span class="val-sym">AscendAttentionBackend / FIAParamProvider / FIAV2ParamProvider</span> <span class="val-anchor-desc">标准稠密 FIA 后端，调用 <code>npu_fused_infer_attention_score_v2</code> 与 <code>npu_scatter_pa_kv_cache</code></span></li>
+              <li><span class="val-path">vllm_ascend/attention/flash_attention_v3.py</span> <span class="val-sym">AscendFlashAttentionBackend / get_scheduler_metadata / flash_attn_with_kvcache</span> <span class="val-anchor-desc">设备侧 FA3 Tiling 后端；<code>fa3_v1.py</code> (<code>AscendFABackend</code>) 支持 <code>supports_batch_invariance</code></span></li>
+              <li><span class="val-path">vllm_ascend/attention/mla_v1.py</span> <span class="val-sym">AscendMLABackend / AscendMLAImpl / MLAParamProvider</span> <span class="val-anchor-desc">MLA 压缩潜向量、<code>npu_transpose_batchmatmul</code> 权重吸收与 <code>npu_mla_prolog_v3</code> / <code>npu_kv_rmsnorm_rope_cache</code></span></li>
+              <li><span class="val-path">vllm_ascend/attention/sfa_v1.py</span> <span class="val-sym">AscendSFABackend / AscendSFAImpl / _view_cache_as_operator_pages</span> <span class="val-anchor-desc">Sparse Flash MLA 后端，支持 16-row <code>PA_BSND</code> 子页零拷贝重解释与 <code>npu_sparse_flash_attention</code></span></li>
+              <li><span class="val-path">vllm_ascend/attention/dsa_v41.py &amp; indexer.py</span> <span class="val-sym">AscendDSAV41Impl / AscendSFAIndexerBackend / AscendHiSparseIndexerBackend / dsv4_dsa_overlap_stream</span> <span class="val-anchor-desc">DSA V4.1 稀疏注意力与 Lightning Indexer 索引管理及多流重叠</span></li>
+              <li><span class="val-path">vllm_ascend/attention/sfa_hisparse.py &amp; sfa_kv_offload.py</span> <span class="val-sym">AscendHiSparseImpl / finish_hisparse_kv_update / hisparse_resolve_residency</span> <span class="val-anchor-desc">HiSparse Host 冷池卸载、热页驻留解析与 Staging 异步预取</span></li>
+              <li><span class="val-path">vllm_ascend/attention/gdn.py &amp; gdn_attn_builder.py</span> <span class="val-sym">AscendGatedDeltaNetAttention / AscendGDNAttentionBackend / shard_gdn_heads_over_pcp / _split_gdn_batch</span> <span class="val-anchor-desc">GDN 双核（<code>npu_chunk_gated_delta_rule</code> / <code>npu_recurrent_gated_delta_rule</code>）与投机回滚（<code>gdn_recoverssm_commit.py</code> / <code>verify.py</code>）</span></li>
+              <li><span class="val-path">csrc/attention/ &amp; csrc/mla_preprocess/</span> <span class="val-sym">fused_lightning_indexer_manage / fused_quant_lightning_indexer_manage / sparse_flash_mla / hisparse_resolve_residency</span> <span class="val-anchor-desc">昇腾自研 Ascend C 注意力、索引与预处理算子族</span></li>
+            </ul>
           </div>
-          <ul class="val-anchor-list">
-            <li><span class="val-path">vllm_ascend/attention/attention_v1.py</span> <span class="val-sym">AscendAttentionBackend / FIAParamProvider / FIAV2ParamProvider</span> <span class="val-anchor-desc">标准稠密 FIA 后端，调用 <code>npu_fused_infer_attention_score_v2</code> 与 <code>npu_scatter_pa_kv_cache</code></span></li>
-            <li><span class="val-path">vllm_ascend/attention/flash_attention_v3.py</span> <span class="val-sym">AscendFlashAttentionBackend / get_scheduler_metadata</span> <span class="val-anchor-desc">设备侧 FA3 Tiling 后端；<code>fa3_v1.py</code> (<code>AscendFABackend</code>) 支持批不变性</span></li>
-            <li><span class="val-path">vllm_ascend/attention/mla_v1.py</span> <span class="val-sym">AscendMLABackend / AscendMLAImpl / MLAParamProvider</span> <span class="val-anchor-desc">MLA 压缩潜向量、权重吸收与 <code>npu_mla_prolog_v3</code> / <code>npu_kv_rmsnorm_rope_cache</code></span></li>
-            <li><span class="val-path">vllm_ascend/attention/sfa_v1.py</span> <span class="val-sym">AscendSFABackend / AscendSFAImpl / _view_cache_as_operator_pages</span> <span class="val-anchor-desc">Sparse Flash MLA 后端，支持 <code>PA_BSND</code> 子页重解释与 <code>npu_sparse_flash_attention</code></span></li>
-            <li><span class="val-path">vllm_ascend/attention/dsa_v41.py &amp; indexer.py</span> <span class="val-sym">AscendDSAV41Impl / AscendSFAIndexerBackend / AscendHiSparseIndexerBackend</span> <span class="val-anchor-desc">DSA V4.1 稀疏注意力与 Lightning Indexer 索引管理</span></li>
-            <li><span class="val-path">vllm_ascend/attention/sfa_hisparse.py &amp; sfa_kv_offload.py</span> <span class="val-sym">AscendHiSparseImpl / finish_hisparse_kv_update</span> <span class="val-anchor-desc">HiSparse Host 冷池卸载、热页驻留解析与 Staging 预取</span></li>
-            <li><span class="val-path">vllm_ascend/attention/gdn.py &amp; gdn_attn_builder.py</span> <span class="val-sym">AscendGatedDeltaNetAttention / AscendGDNAttentionBackend</span> <span class="val-anchor-desc">Gated DeltaNet 分块 Prefill + 递推 Decode 双路径与混合元数据</span></li>
-            <li><span class="val-path">csrc/attention/ &amp; csrc/mla_preprocess/</span> <span class="val-sym">fused_lightning_indexer_manage / sparse_flash_mla / hisparse_resolve_residency</span> <span class="val-anchor-desc">昇腾自研 Ascend C 注意力、索引与预处理算子族</span></li>
-          </ul>
-        </div>
+        </details>
 
         <div class="val-links-bar">
           <span class="val-links-label">延伸精读：</span>
-          <a class="val-link-pill wiki" href="../wiki/model-layers.html">Wiki · 模型的一层</a>
           <a class="val-link-pill wiki" href="../wiki/kv-cache-layouts.html">Wiki · KV 布局与递归状态</a>
           <a class="val-link-pill wiki" href="../wiki/sparse-offload.html">Wiki · 稀疏 KV 卸载</a>
           <a class="val-link-pill pr" href="../prs/topics/hisparse.html">专题 · HiSparse 全景</a>
           <a class="val-link-pill pr" href="../prs/pr-22716/index.html">PR #22716 · 16-row PA_BSND</a>
           <a class="val-link-pill pr" href="../prs/pr-23855/index.html">PR #23855 · DSV4.1 HiSparse</a>
           <a class="val-link-pill pr" href="../prs/pr-21892/index.html">PR #21892 · HiSparse + PCP</a>
-          <a class="val-link-pill pr" href="../prs/pr-23346/index.html">PR #23346 · A5 多流门控</a>
         </div>
       </section>
 
@@ -735,7 +711,7 @@
             badge: "Dense FIA / FA3",
             tone: "blue",
             headline: "片上 Online Softmax 消灭 O(S²) 落盘，但 Decode 仍须全量搬运历史 KV",
-            insight: "FIA/FA3 靠 Paged Block Table 解决显存碎片，靠 UB 分块把 Q·Kᵀ 锁在片上；但在长上下文 Decode 下，每吐 1 字仍要按顺序把整条历史 K/V 全部从 HBM 读进 AI Core。",
+            insight: "FIA / FA3 靠 Paged Block Table 解决显存碎片，靠 UB 分块把分数矩阵锁在片上；但在长上下文 Decode 时，每吐 1 个字仍要把全部历史 K/V 从 HBM 搬进片上。",
             showGroups: ["att-grp-fia"],
             activeIds: ["fia-q", "fia-bt", "fia-kv", "fia-core", "fia-out"],
             edgeIds: ["fia-e1", "fia-e2", "fia-e3", "fia-e4"],
@@ -755,7 +731,7 @@
             badge: "MLA Absorbed",
             tone: "emerald",
             headline: "用 512+64 潜向量取代全部 K/V 头，权重吸收让 Decode 绝不展开全量 KV",
-            insight: "MLA 把所有头共享的 KV 信息压进 512 维 c_KV 外加 64 维解耦 RoPE，KV 显存比同头数 MHA 直降 >90%。Decode 时把 W_UK 乘到 Q 上，直接对着压缩潜向量算分，彻底释放 HBM 带宽！",
+            insight: "MLA 把所有头共享的信息压进 512 维 c_KV 外加 64 维解耦 RoPE，显存比同头数 MHA 直降 >90%。Decode 时把 W_UK 乘到 Q 上直接算压缩缓存，彻底释放 HBM 带宽。",
             showGroups: ["att-grp-mla"],
             activeIds: ["mla-q", "mla-kv", "mla-core", "mla-uv"],
             edgeIds: ["mla-e1", "mla-e2", "mla-e3"],
@@ -775,7 +751,7 @@
             badge: "Sparse Top-K",
             tone: "violet",
             headline: "Indexer 先用极低代价挑出 Top-K 关键页，16-row PA_BSND 紧凑喂饱 Cube",
-            insight: "当上下文冲上 128K~262K，连压缩后的 MLA 全扫也太慢。Lightning Indexer 先粗筛出 k=2048 个相关 Token，SFA 只算选中页，16-row 子页对齐消除 8 倍无效读取，HiSparse 还能把冷页卸载到 Host 内存。",
+            insight: "上下文冲上 128K~262K 后，连 MLA 全扫也太慢。Lightning Indexer 先粗筛出 k=2048 个相关位置，SFA 只算选中页；16-row 对齐消掉 8 倍无效读取，HiSparse 再把冷页卸到 Host。",
             showGroups: ["att-grp-dsa"],
             activeIds: ["dsa-idx", "dsa-pool", "dsa-pack", "dsa-sfa", "dsa-out"],
             edgeIds: ["dsa-e1", "dsa-e2", "dsa-e3", "dsa-e4"],
@@ -795,7 +771,7 @@
             badge: "Linear O(1)",
             tone: "amber",
             headline: "用固定大小矩阵状态 S_t 替换无限增长的 KV Cache，Decode 恒定 O(1) 访存",
-            insight: "Gated DeltaNet 不存历史 K/V 列表，而是维护固定尺寸的递推矩阵状态 S_t。Prefill 走分块矩阵并行 (npu_chunk_gated_delta_rule)，Decode 单步原地更新状态 (npu_recurrent_gated_delta_rule)，百万上下文显存零膨胀。",
+            insight: "Gated DeltaNet 不存历史 K/V 列表，而是维护固定尺寸矩阵状态 S_t。Prefill 走分块矩阵并行，Decode 单步原地更新状态，百万上下文显存零膨胀。",
             showGroups: ["att-grp-gdn"],
             activeIds: ["gdn-in", "gdn-state", "gdn-kern", "gdn-out"],
             edgeIds: ["gdn-e1", "gdn-e2", "gdn-e3", "gdn-e4"],
@@ -820,7 +796,7 @@
           {
             badge: "Step 1/6 · Query 投影",
             title: "融合预处理一次性拆出 q_nope、q_rope 与 Indexer 查询向量",
-            caption: "Decode 刚进 Attention 层，隐藏状态 [B, 7168] 经 mla_preprocess / npu_mla_prolog_v3 一步完成 RMSNorm、低秩投影与 RoPE，直接产出语义头 q_nope、位置头 q_rope 以及给 Indexer 用的低维 q_idx。",
+            caption: "进入 Attention 层时，融合核一步完成 RMSNorm、低秩投影与 RoPE，直接产出语义头 q_nope、位置头 q_rope 及低维索引查询 q_idx。",
             tensor: [
               "hidden_states: [B, 7168] → q_nope: [B, 128, 128]",
               "q_rope: [B, 128, 64] · q_idx: [B, H_idx, D_idx]"
@@ -834,8 +810,8 @@
           },
           {
             badge: "Step 2/6 · Indexer 选页",
-            title: "Lightning Indexer 低精度快扫历史索引，选出 Top-K 关键页",
-            caption: "用轻量量化索引向量与整段 128K 历史做极速打分，只保留分值最高的 k=2048 个 Token 位置。这一步算力不到全量注意力的 5%，却直接砍掉 98% 以上后续搬运。",
+            title: "Lightning Indexer 低精度快扫历史索引，筛出 Top-K 关键页",
+            caption: "用轻量量化索引向量对 128K 历史极速打分，只留分值最高的 2048 个位置。算力不到全量的 5%，却省掉 98% 以上后续搬运。",
             tensor: [
               "topk_indices: [B, 1, 2048] (int32)",
               "Kernel: fused_quant_lightning_indexer_manage"
@@ -850,8 +826,8 @@
           },
           {
             badge: "Step 3/6 · 查块表取 c_KV",
-            title: "解析 Block Table 热页驻留，仅拉取被选中的压缩 c_KV",
-            caption: "根据 topk_indices 查 Paged Block Table 拿到物理块号；在 HiSparse 模式下通过 hisparse_resolve_residency 判断是否在 HBM 命中，缺页由前一层异步从 Host 冷池预取到 Staging 缓冲。",
+            title: "解析 Block Table 驻留状态，仅拉取命中的压缩 c_KV",
+            caption: "按 topk_indices 查物理块号；HiSparse 模式下由 hisparse_resolve_residency 判定热页命中，缺页由上一层异步从 Host 预取至 Staging。",
             tensor: [
               "c_KV_cache: [num_blocks, 128, 1, 576] (HBM 热池/Staging)",
               "仅读取命中的 Top-K 子页，绝不扫全量历史"
@@ -865,9 +841,9 @@
             ]
           },
           {
-            badge: "Step 4/6 · 权重吸收 + 16-row 打包",
+            badge: "Step 4/6 · 权重吸收 + 16-row",
             title: "Q 侧吸收 W_UK，KV 侧零拷贝重解释为 16-row PA_BSND 子页",
-            caption: "两路同时为 Cube 铺好红毯：Q 侧把 W_UK 吸收成 q_absorb [B, 128, 512]，避免展开 K/V；KV 侧经 _view_cache_as_operator_pages 把 128 行大页零拷贝切视作 16-row PA_BSND 子页，严格对齐昇腾 16×16 矩阵砖块！",
+            caption: "Q 侧把 W_UK 吸收进 q_absorb 避免展开 K/V；KV 侧零拷贝把 128 行大页切成 16-row 子页，精准对齐昇腾 16×16 矩阵砖块。",
             tensor: [
               "q_absorb: [B, 128, 512] (W_UK 已吸收)",
               "KV operator view: [num_subblk, 16, 1, 576] (PA_BSND)"
@@ -883,7 +859,7 @@
           {
             badge: "Step 5/6 · Sparse Flash MLA",
             title: "SFA 融合核在片上完成稀疏打分与 Online Softmax",
-            caption: "torch.ops._C_ascend.npu_sparse_flash_attention 直接读取 q_absorb、q_rope 和 Top-K 指向的 16-row c_KV 子页，在 AI Core 片上算完稀疏注意力并直接输出潜空间结果 O_lat。",
+            caption: "npu_sparse_flash_attention 直接读取 q_absorb、q_rope 与 16-row c_KV 子页，在片上算完稀疏注意力并直接输出潜空间结果 O_lat。",
             tensor: [
               "O_lat: [B, 128, 512] (仍在 512 维潜空间)",
               "支持 C8 / MXFP 量化稀疏 KV 直算"
@@ -896,9 +872,9 @@
             ]
           },
           {
-            badge: "Step 6/6 · W_UV 还原与 O_proj",
+            badge: "Step 6/6 · W_UV 还原",
             title: "把潜空间结果乘 W_UV 还原多头，再经 O_proj 回到隐藏维",
-            caption: "用一次批量矩阵乘 npu_transpose_batchmatmul 将 [B, 128, 512] 还原为 [B, 128, 128]，最后经 O_proj 投影回 [B, 7168] 交给残差相加与下一阶段的 FusedMoE 层。",
+            caption: "一次批量矩阵乘将 [B, 128, 512] 还原为 [B, 128, 128]，最后经 O_proj 回到 [B, 7168]，交给残差相加与下一阶段的 FusedMoE 层。",
             tensor: [
               "O_heads = O_lat · W_UV → [B, 128, 128]",
               "Attn Output = O_proj(O_heads) → [B, 7168]"

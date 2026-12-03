@@ -9,7 +9,7 @@
 </head>
 <body class="vs-has-shell vs-page-module">
 <div class="val-shell">
-    <!-- Left Sticky TOC -->
+    <!-- On-This-Page TOC (positioned right by site-shell.css) -->
     <aside class="val-toc" aria-label="本章目录">
       <div class="val-toc-title">本模块导航</div>
       <ul>
@@ -21,37 +21,27 @@
       <div class="val-toc-sep"></div>
       <div class="val-toc-foot">
         源码对齐 <code>origin/main</code> (<code>5f81808e1</code>)<br />
-        含 2 个交互切片与双场景动图
+        含 2 套交互切片与双场景动图
       </div>
     </aside>
 
     <!-- Main Column -->
     <main class="val-main">
-      <!-- Hero -->
+      <!-- Hero + 30s Intuition -->
       <section class="val-hero">
         <span class="val-kicker">Module 2B · Parallelism, Speculative Decoding, Quantization &amp; Ecosystem</span>
         <h1>并行切分、投机解码、量化与生态特性：打破单卡显存墙与带宽墙</h1>
         <p class="val-hero-lead">
-          万亿参数装不进单卡 HBM，Decode 吐字又死死卡在显存带宽上。
-          本模块用第一性原理拆透 6 维并行 + EPLB 怎么分摊显存与热点、投机解码怎么用空闲算力白嫖多 Token、10 种量化怎么把 HBM 搬运量砍到 1/4，以及 LoRA / Engram / 310P 三大生态拼图。
+          万亿参数装不进单卡 HBM，Decode 吐字又死死卡在显存带宽上。本章串起多维并行、无损投机、低比特量化与三大生态能力，讲清每项技术到底在拆哪堵物理墙。
         </p>
-        <div class="val-stat-grid">
-          <div class="val-stat">
-            <div class="val-stat-val">6 维并行 + EPLB</div>
-            <div class="val-stat-lbl">TP/DP/EP/SP/PCP/DCP + 专家冗余均衡</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">7+ 投机后端</div>
-            <div class="val-stat-lbl">MTP / Multi-MTP / Eagle / DSpark / DFlash</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">10 种 QuantType</div>
-            <div class="val-stat-lbl">W8A8 / W4A8MXFP / W4A4 / FP8 / C8 KV</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">LoRA · Engram · 310P</div>
-            <div class="val-stat-lbl">多租户插件 · 外挂记忆池 · 边缘卡适配树</div>
-          </div>
+
+        <div class="val-tldr">
+          <div class="val-tldr-head">30 秒看懂这一章</div>
+          <ul class="val-tldr-list">
+            <li><strong>6 维并行 + EPLB 解决装不下与算太慢：</strong>切隐藏维 <code>H</code> 降单步延迟（TP），切批量 <code>B</code> 冲吞吐（DP），切专家 <code>E</code> 装超大 MoE（EP + EPLB 治热点木桶），切序列 <code>S</code> 扛超长上下文（SP / PCP / DCP）。</li>
+            <li><strong>投机解码用空闲算力换带宽：</strong>Decode 搬一次几十 GB 权重，顺手并行验 4 个草稿字几乎免费；再靠拒绝采样保证数学上零精度损失。</li>
+            <li><strong>量化直接把 HBM 搬运量砍到 1/2 甚至 1/4：</strong>全平台通用 W8A8/FP8，Atlas A5 原生支持 4-bit Microscaling（W4A8MXFP / W4A4MXFP），再叠加 C8 / HiF8 / MXFP8 压缩 KV 翻倍并发。</li>
+          </ul>
         </div>
       </section>
 
@@ -66,69 +56,18 @@
         </div>
 
         <div class="val-fp-banner">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">本质拆解</span>
           <div>
-            <strong>所有并行策略本质上都在回答同一个问题：把 <code>[B, S, H]</code> 或专家维度 <code>E</code> 沿哪根轴劈给多张卡，才花最少的通信费？</strong>
-            切 <code>H</code> 降单步延迟（TP），切 <code>B</code> 冲吞吐（DP），切 <code>E</code> 装超大 MoE（EP），切 <code>S</code> 扛超长上下文（SP / PCP / DCP）。
+            <strong>所有并行策略都在回答同一个问题：把 <code>[B, S, H]</code> 或专家维 <code>E</code> 沿哪根轴劈给多张卡，才花最少的通信费？</strong>
+            切 <code>H</code> 降单步延迟（TP），切 <code>B</code> 冲吞吐（DP），切 <code>E</code> 装大 MoE（EP），切 <code>S</code> 扛长文（SP / PCP / DCP）。
           </div>
-        </div>
-
-        <div class="val-table-wrap">
-          <table class="val-table">
-            <thead>
-              <tr>
-                <th>并行策略</th>
-                <th>切分维度</th>
-                <th>核心集合通信原语</th>
-                <th>解决痛点与适用阶段</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="val-chip blue">TP</span> 张量并行</td>
-                <td>隐藏维 <code>H</code> / 注意力头 <code>N_head</code></td>
-                <td><code>AllReduce</code>（另细分 <code>mlp_tp</code> / <code>shared_expert_tp</code> / <code>lmhead_tp</code>）</td>
-                <td>单机高带宽 HCCS 域内降延迟、分摊权重显存</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip emerald">DP</span> 数据并行</td>
-                <td>批大小 <code>B</code>（各卡独立请求）</td>
-                <td>Attention 阶段 <strong>0 通信</strong>；MoE 跨 DP 配合 EP</td>
-                <td>拉满系统总吞吐，消除 Attention 层冗余 KV 复制</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip violet">EP</span> 专家并行</td>
-                <td>MoE 专家数 <code>E</code>（每卡 <code>E/EP</code> 个）</td>
-                <td><code>AllToAll</code> / <code>Dispatch + Combine</code>（A5 走 MC2/MegaMoE）</td>
-                <td>把 256+ 路由专家摊到集群各卡，MoE 必选</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip amber">SP</span> 序列并行</td>
-                <td>Norm/Residual 的序列维 <code>S</code></td>
-                <td>用 <code>ReduceScatter + AllGather</code> 替代 <code>AllReduce</code></td>
-                <td>通信总量不变，激活显存直降 <code>1/TP</code>，便于通算融合</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip blue">PCP</span> Prefill 上下文并行</td>
-                <td>超长 Prefill 的序列 <code>S</code>（首尾配对均衡）</td>
-                <td>KV <code>AllGather</code> / Ring 交换（<code>AscendPCPManager</code>）</td>
-                <td>多卡并联计算 64K~256K 长 Prompt，打爆 TTFT</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip emerald">DCP</span> Decode 上下文并行</td>
-                <td>历史长 KV 的序列维 <code>S_hist</code></td>
-                <td>局部 Attention + 轻量 LSE 规约（<code>dcp_utils.py</code>）</td>
-                <td>突破单卡超长文 Decode 读 KV 带宽天花板</td>
-              </tr>
-            </tbody>
-          </table>
         </div>
 
         <!-- INTERACTIVE STAGE 1: Parallel Tensor Slicer Switcher -->
         <div class="val-stage" id="stage-parallel">
           <div class="val-stage-head">
             <div class="val-stage-title">
-              <span>交互动图 1 · 交互式并行切片器：统一张量 [B=4, S=4096, H=7168] 在 4 张 NPU 上怎么分？</span>
+              <span>交互动图 1 · 并行切片器：张量 [B=4, S=4096, H=7168] 在 4 张 NPU 上怎么分？</span>
               <span class="val-stage-pill">5 维并行实时切片</span>
             </div>
             <div class="val-legend">
@@ -159,7 +98,7 @@
               <!-- Global Input Tensor Banner (Shared across all modes) -->
               <rect x="270" y="12" width="440" height="46" rx="10" fill="#0f172a" stroke="#334155" />
               <text x="490" y="33" text-anchor="middle" font-size="12" font-weight="750" fill="#93c5fd">统一输入张量 X = [B=4, S=4096, H=7168]</text>
-              <text x="490" y="50" text-anchor="middle" font-size="10" font-family="monospace" fill="#cbd5e1">MoE 场景共 E=256 路由专家 · 目标集群: 4 × Ascend NPU</text>
+              <text x="490" y="50" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#cbd5e1">MoE 场景共 E=256 路由专家 · 目标集群: 4 × Ascend NPU</text>
 
               <!-- GROUP 1: TP=4 -->
               <g id="par-grp-tp">
@@ -168,7 +107,7 @@
                   <text x="131" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 0 (TP Rank 0)</text>
                   <text x="131" y="132" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">输入 X: [4, 4096, 7168]</text>
                   <rect x="40" y="144" width="182" height="24" rx="5" fill="#dbeafe" stroke="#93c5fd" />
-                  <text x="131" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重切 1/4: [7168, 1792]</text>
+                  <text x="131" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重 1/4: [7168, 1792]</text>
                   <text x="131" y="194" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e3a8a">局部和 Y₀: [4, 4096, 7168]</text>
                 </g>
                 <g id="par-tp-1" class="val-svg-node">
@@ -176,7 +115,7 @@
                   <text x="369" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 1 (TP Rank 1)</text>
                   <text x="369" y="132" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">输入 X: [4, 4096, 7168]</text>
                   <rect x="278" y="144" width="182" height="24" rx="5" fill="#dbeafe" stroke="#93c5fd" />
-                  <text x="369" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重切 1/4: [7168, 1792]</text>
+                  <text x="369" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重 1/4: [7168, 1792]</text>
                   <text x="369" y="194" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e3a8a">局部和 Y₁: [4, 4096, 7168]</text>
                 </g>
                 <g id="par-tp-2" class="val-svg-node">
@@ -184,7 +123,7 @@
                   <text x="607" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 2 (TP Rank 2)</text>
                   <text x="607" y="132" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">输入 X: [4, 4096, 7168]</text>
                   <rect x="516" y="144" width="182" height="24" rx="5" fill="#dbeafe" stroke="#93c5fd" />
-                  <text x="607" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重切 1/4: [7168, 1792]</text>
+                  <text x="607" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重 1/4: [7168, 1792]</text>
                   <text x="607" y="194" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e3a8a">局部和 Y₂: [4, 4096, 7168]</text>
                 </g>
                 <g id="par-tp-3" class="val-svg-node">
@@ -192,13 +131,13 @@
                   <text x="847" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 3 (TP Rank 3)</text>
                   <text x="847" y="132" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">输入 X: [4, 4096, 7168]</text>
                   <rect x="754" y="144" width="186" height="24" rx="5" fill="#dbeafe" stroke="#93c5fd" />
-                  <text x="847" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重切 1/4: [7168, 1792]</text>
+                  <text x="847" y="160" text-anchor="middle" font-size="10" font-family="monospace" fill="#1d4ed8">权重 1/4: [7168, 1792]</text>
                   <text x="847" y="194" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e3a8a">局部和 Y₃: [4, 4096, 7168]</text>
                 </g>
                 <g id="par-tp-comm" class="val-svg-node">
                   <rect x="110" y="242" width="760" height="52" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="2" />
                   <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400e">HCCS AllReduce (Sum)：Y = Y₀ + Y₁ + Y₂ + Y₃</text>
-                  <text x="490" y="283" text-anchor="middle" font-size="10.2" fill="#b45309">每层 Attention 出口 &amp; MLP 出口各做 1 次 AllReduce，强依赖机内高带宽</text>
+                  <text x="490" y="283" text-anchor="middle" font-size="10.4" fill="#b45309">每层 Attention 出口 &amp; MLP 出口各做 1 次 AllReduce，强依赖机内高带宽</text>
                 </g>
                 <path id="par-tp-e1" class="val-svg-edge" d="M 131 210 L 131 240" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#par-arr-amber)" />
                 <path id="par-tp-e2" class="val-svg-edge" d="M 369 210 L 369 240" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#par-arr-amber)" />
@@ -212,38 +151,38 @@
                   <rect x="24" y="92" width="214" height="118" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
                   <text x="131" y="114" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">NPU 0 (DP Rank 0)</text>
                   <rect x="40" y="128" width="182" height="28" rx="6" fill="#d1fae5" stroke="#047857" />
-                  <text x="131" y="146" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#065f46">Req 0: [B=1, 4096, 7168]</text>
-                  <text x="131" y="182" text-anchor="middle" font-size="10" fill="#047857">独占 Req 0 全部 KV Cache</text>
-                  <text x="131" y="198" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
+                  <text x="131" y="146" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#065f46">Req 0: [1, 4096, 7168]</text>
+                  <text x="131" y="182" text-anchor="middle" font-size="10.2" fill="#047857">独占 Req 0 全部 KV Cache</text>
+                  <text x="131" y="198" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
                 </g>
                 <g id="par-dp-1" class="val-svg-node">
                   <rect x="262" y="92" width="214" height="118" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
                   <text x="369" y="114" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">NPU 1 (DP Rank 1)</text>
                   <rect x="278" y="128" width="182" height="28" rx="6" fill="#d1fae5" stroke="#047857" />
-                  <text x="369" y="146" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#065f46">Req 1: [B=1, 4096, 7168]</text>
-                  <text x="369" y="182" text-anchor="middle" font-size="10" fill="#047857">独占 Req 1 全部 KV Cache</text>
-                  <text x="369" y="198" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
+                  <text x="369" y="146" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#065f46">Req 1: [1, 4096, 7168]</text>
+                  <text x="369" y="182" text-anchor="middle" font-size="10.2" fill="#047857">独占 Req 1 全部 KV Cache</text>
+                  <text x="369" y="198" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
                 </g>
                 <g id="par-dp-2" class="val-svg-node">
                   <rect x="500" y="92" width="214" height="118" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
                   <text x="607" y="114" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">NPU 2 (DP Rank 2)</text>
                   <rect x="516" y="128" width="182" height="28" rx="6" fill="#d1fae5" stroke="#047857" />
-                  <text x="607" y="146" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#065f46">Req 2: [B=1, 4096, 7168]</text>
-                  <text x="607" y="182" text-anchor="middle" font-size="10" fill="#047857">独占 Req 2 全部 KV Cache</text>
-                  <text x="607" y="198" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
+                  <text x="607" y="146" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#065f46">Req 2: [1, 4096, 7168]</text>
+                  <text x="607" y="182" text-anchor="middle" font-size="10.2" fill="#047857">独占 Req 2 全部 KV Cache</text>
+                  <text x="607" y="198" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
                 </g>
                 <g id="par-dp-3" class="val-svg-node">
                   <rect x="738" y="92" width="218" height="118" rx="11" fill="#ecfdf5" stroke="#047857" stroke-width="1.8" />
                   <text x="847" y="114" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">NPU 3 (DP Rank 3)</text>
                   <rect x="754" y="128" width="186" height="28" rx="6" fill="#d1fae5" stroke="#047857" />
-                  <text x="847" y="146" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#065f46">Req 3: [B=1, 4096, 7168]</text>
-                  <text x="847" y="182" text-anchor="middle" font-size="10" fill="#047857">独占 Req 3 全部 KV Cache</text>
-                  <text x="847" y="198" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
+                  <text x="847" y="146" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#065f46">Req 3: [1, 4096, 7168]</text>
+                  <text x="847" y="182" text-anchor="middle" font-size="10.2" fill="#047857">独占 Req 3 全部 KV Cache</text>
+                  <text x="847" y="198" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">Attention 零跨卡通信</text>
                 </g>
                 <g id="par-dp-comm" class="val-svg-node">
                   <rect x="110" y="242" width="760" height="52" rx="10" fill="#f0fdf4" stroke="#047857" stroke-dasharray="5 4" stroke-width="1.8" />
-                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#065f46">Attention 阶段 0 通信 · 仅需同步轻量 num_tokens_across_dp 元数据</text>
-                  <text x="490" y="283" text-anchor="middle" font-size="10.2" fill="#047857">在 DeepSeek MLA 下，DP Attention 避免多卡重复存同一份 KV，是冲高并发吞吐的必选项</text>
+                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#065f46">Attention 阶段 0 通信 · 仅同步轻量 num_tokens_across_dp 元数据</text>
+                  <text x="490" y="283" text-anchor="middle" font-size="10.4" fill="#047857">DeepSeek MLA 下 DP Attention 避免多卡重复存同一份 KV，是冲高并发的必选项</text>
                 </g>
                 <path id="par-dp-e1" class="val-svg-edge" d="M 350 58 L 131 90" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#par-arr-emerald)" />
                 <path id="par-dp-e2" class="val-svg-edge" d="M 445 58 L 369 90" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#par-arr-emerald)" />
@@ -257,38 +196,38 @@
                   <rect x="24" y="88" width="214" height="118" rx="11" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
                   <text x="131" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#4c1d95">NPU 0 (EP Rank 0)</text>
                   <rect x="40" y="124" width="182" height="28" rx="6" fill="#ede9fe" stroke="#7c3aed" />
-                  <text x="131" y="142" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E0 .. E63</text>
-                  <text x="131" y="176" text-anchor="middle" font-size="10" fill="#6d28d9">只算路由到 E0..63 的 Token</text>
-                  <text x="131" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#be123c">热点风险 → EPLB 冗余迁移</text>
+                  <text x="131" y="142" text-anchor="middle" font-size="10.6" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E0 .. E63</text>
+                  <text x="131" y="176" text-anchor="middle" font-size="10.2" fill="#6d28d9">只算路由到 E0..63 的 Token</text>
+                  <text x="131" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#be123c">热点风险 → EPLB 迁移</text>
                 </g>
                 <g id="par-ep-1" class="val-svg-node">
                   <rect x="262" y="88" width="214" height="118" rx="11" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
                   <text x="369" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#4c1d95">NPU 1 (EP Rank 1)</text>
                   <rect x="278" y="124" width="182" height="28" rx="6" fill="#ede9fe" stroke="#7c3aed" />
-                  <text x="369" y="142" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E64 .. E127</text>
-                  <text x="369" y="176" text-anchor="middle" font-size="10" fill="#6d28d9">只算路由到 E64..127 的 Token</text>
-                  <text x="369" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">GroupedMatmul 批算</text>
+                  <text x="369" y="142" text-anchor="middle" font-size="10.6" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E64 .. E127</text>
+                  <text x="369" y="176" text-anchor="middle" font-size="10.2" fill="#6d28d9">只算路由到 E64..127 的 Token</text>
+                  <text x="369" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">GroupedMatmul 批算</text>
                 </g>
                 <g id="par-ep-2" class="val-svg-node">
                   <rect x="500" y="88" width="214" height="118" rx="11" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
                   <text x="607" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#4c1d95">NPU 2 (EP Rank 2)</text>
                   <rect x="516" y="124" width="182" height="28" rx="6" fill="#ede9fe" stroke="#7c3aed" />
-                  <text x="607" y="142" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E128 .. E191</text>
-                  <text x="607" y="176" text-anchor="middle" font-size="10" fill="#6d28d9">只算路由到 E128..191 的 Token</text>
-                  <text x="607" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">GroupedMatmul 批算</text>
+                  <text x="607" y="142" text-anchor="middle" font-size="10.6" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E128 .. E191</text>
+                  <text x="607" y="176" text-anchor="middle" font-size="10.2" fill="#6d28d9">只算路由到 E128..191 的 Token</text>
+                  <text x="607" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">GroupedMatmul 批算</text>
                 </g>
                 <g id="par-ep-3" class="val-svg-node">
                   <rect x="738" y="88" width="218" height="118" rx="11" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
                   <text x="847" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#4c1d95">NPU 3 (EP Rank 3)</text>
                   <rect x="754" y="124" width="186" height="28" rx="6" fill="#ede9fe" stroke="#7c3aed" />
-                  <text x="847" y="142" text-anchor="middle" font-size="10.8" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E192 .. E255</text>
-                  <text x="847" y="176" text-anchor="middle" font-size="10" fill="#6d28d9">只算路由到 E192..255 的 Token</text>
-                  <text x="847" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">GroupedMatmul 批算</text>
+                  <text x="847" y="142" text-anchor="middle" font-size="10.6" font-family="monospace" font-weight="700" fill="#5b21b6">本地专家 E192 .. E255</text>
+                  <text x="847" y="176" text-anchor="middle" font-size="10.2" fill="#6d28d9">只算路由到 E192..255 的 Token</text>
+                  <text x="847" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">GroupedMatmul 批算</text>
                 </g>
                 <g id="par-ep-comm" class="val-svg-node">
                   <rect x="90" y="242" width="800" height="52" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="2" />
-                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400e">AllToAll Dispatch（按 Top-K 路由发往目标专家卡）⇄ AllToAll Combine（加权发回原卡）</text>
-                  <text x="490" y="283" text-anchor="middle" font-size="10.2" fill="#b45309">小 Batch Decode 在 A3/A5 上通过 MC2 / MegaMoE 融合算子把 Dispatch+算+Combine 压进单核</text>
+                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400e">AllToAll Dispatch（发往目标专家卡）⇄ AllToAll Combine（加权发回原卡）</text>
+                  <text x="490" y="283" text-anchor="middle" font-size="10.4" fill="#b45309">小 Batch Decode 在 A3/A5 上通过 MC2 / MegaMoE 融合算子把 Dispatch+算+Combine 压进单核</text>
                 </g>
                 <path id="par-ep-e1" class="val-svg-edge" d="M 131 206 L 340 240" fill="none" stroke="#6d28d9" stroke-width="2.2" marker-end="url(#par-arr-violet)" />
                 <path id="par-ep-e2" class="val-svg-edge" d="M 369 206 L 600 240" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#par-arr-amber)" />
@@ -301,39 +240,39 @@
                 <g id="par-pcp-0" class="val-svg-node">
                   <rect x="24" y="88" width="214" height="118" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="131" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 0 (PCP Rank 0)</text>
-                  <rect x="40" y="124" width="182" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
-                  <text x="131" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#1e3a8a">首尾配对: [0..511]+[3584..4095]</text>
-                  <text x="131" y="176" text-anchor="middle" font-size="10" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
-                  <text x="131" y="193" text-anchor="middle" font-size="9.5" fill="#047857">因果三角计算量 100% 均摊</text>
+                  <rect x="34" y="124" width="194" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
+                  <text x="131" y="142" text-anchor="middle" font-size="9.8" font-family="monospace" font-weight="700" fill="#1e3a8a">[0..511] + [3584..4095]</text>
+                  <text x="131" y="176" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
+                  <text x="131" y="194" text-anchor="middle" font-size="9.8" fill="#047857">首尾配对 · 算力均摊</text>
                 </g>
                 <g id="par-pcp-1" class="val-svg-node">
                   <rect x="262" y="88" width="214" height="118" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="369" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 1 (PCP Rank 1)</text>
-                  <rect x="278" y="124" width="182" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
-                  <text x="369" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#1e3a8a">首尾配对: [512..1023]+[3072..3583]</text>
-                  <text x="369" y="176" text-anchor="middle" font-size="10" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
-                  <text x="369" y="193" text-anchor="middle" font-size="9.5" fill="#047857">各卡 FLOPs 完全均衡</text>
+                  <rect x="272" y="124" width="194" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
+                  <text x="369" y="142" text-anchor="middle" font-size="9.8" font-family="monospace" font-weight="700" fill="#1e3a8a">[512..1023]+[3072..3583]</text>
+                  <text x="369" y="176" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
+                  <text x="369" y="194" text-anchor="middle" font-size="9.8" fill="#047857">各卡 FLOPs 完全均衡</text>
                 </g>
                 <g id="par-pcp-2" class="val-svg-node">
                   <rect x="500" y="88" width="214" height="118" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="607" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 2 (PCP Rank 2)</text>
-                  <rect x="516" y="124" width="182" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
-                  <text x="607" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#1e3a8a">首尾配对: [1024..1535]+[2560..3071]</text>
-                  <text x="607" y="176" text-anchor="middle" font-size="10" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
-                  <text x="607" y="193" text-anchor="middle" font-size="9.5" fill="#047857">避免尾段卡算力暴涨</text>
+                  <rect x="510" y="124" width="194" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
+                  <text x="607" y="142" text-anchor="middle" font-size="9.8" font-family="monospace" font-weight="700" fill="#1e3a8a">[1024..1535]+[2560..3071]</text>
+                  <text x="607" y="176" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
+                  <text x="607" y="194" text-anchor="middle" font-size="9.8" fill="#047857">避免尾段卡算力暴涨</text>
                 </g>
                 <g id="par-pcp-3" class="val-svg-node">
                   <rect x="738" y="88" width="218" height="118" rx="11" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="847" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#1e3a8a">NPU 3 (PCP Rank 3)</text>
-                  <rect x="754" y="124" width="186" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
-                  <text x="847" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#1e3a8a">中间段: [1536..2559]</text>
-                  <text x="847" y="176" text-anchor="middle" font-size="10" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
-                  <text x="847" y="193" text-anchor="middle" font-size="9.5" fill="#047857">AscendPCPManager 自动切排</text>
+                  <rect x="748" y="124" width="198" height="28" rx="6" fill="#dbeafe" stroke="#1d4ed8" />
+                  <text x="847" y="142" text-anchor="middle" font-size="10" font-family="monospace" font-weight="700" fill="#1e3a8a">中间段: [1536..2559]</text>
+                  <text x="847" y="176" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">局部 Q: [4, 1024, 7168]</text>
+                  <text x="847" y="194" text-anchor="middle" font-size="9.8" fill="#047857">AscendPCPManager 自动切排</text>
                 </g>
                 <g id="par-pcp-comm" class="val-svg-node">
                   <rect x="110" y="242" width="760" height="52" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="2" />
-                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400e">KV AllGather / Ring 交换：每卡聚合所需历史 KV，4 卡并行跑完 Prefill Attention</text>
-                  <text x="490" y="283" text-anchor="middle" font-size="10.2" fill="#b45309">超长 Prompt (64K~256K) 的 TTFT 近似线性缩短，且可与 HiSparse 稀疏注意力无缝叠加</text>
+                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400e">KV AllGather / Ring 交换：每卡聚合所需历史 KV，4 卡并行跑完 Prefill</text>
+                  <text x="490" y="283" text-anchor="middle" font-size="10.4" fill="#b45309">超长 Prompt (64K~256K) 的 TTFT 近似线性缩短，且可与 HiSparse 稀疏注意力无缝叠加</text>
                 </g>
                 <path id="par-pcp-e1" class="val-svg-edge" d="M 238 148 L 260 148" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#par-arr-amber)" />
                 <path id="par-pcp-e2" class="val-svg-edge" d="M 476 148 L 498 148" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#par-arr-amber)" />
@@ -346,39 +285,39 @@
                 <g id="par-sp-0" class="val-svg-node">
                   <rect x="24" y="88" width="214" height="118" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
                   <text x="131" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">NPU 0 (TP+SP Rank 0)</text>
-                  <rect x="40" y="124" width="182" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
-                  <text x="131" y="142" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#92400e">Norm/Add 切片: [4, 1024, 7168]</text>
-                  <text x="131" y="176" text-anchor="middle" font-size="10" fill="#047857">激活显存仅 TP 的 1/4</text>
-                  <text x="131" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">S[0..1023] 本地规约</text>
+                  <rect x="36" y="124" width="190" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
+                  <text x="131" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#92400e">切片: [4, 1024, 7168]</text>
+                  <text x="131" y="176" text-anchor="middle" font-size="10.2" fill="#047857">激活显存仅 TP 的 1/4</text>
+                  <text x="131" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">S[0..1023] 本地规约</text>
                 </g>
                 <g id="par-sp-1" class="val-svg-node">
                   <rect x="262" y="88" width="214" height="118" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
                   <text x="369" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">NPU 1 (TP+SP Rank 1)</text>
-                  <rect x="278" y="124" width="182" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
-                  <text x="369" y="142" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#92400e">Norm/Add 切片: [4, 1024, 7168]</text>
-                  <text x="369" y="176" text-anchor="middle" font-size="10" fill="#047857">避免 4 卡重复算 Norm</text>
-                  <text x="369" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">S[1024..2047] 本地规约</text>
+                  <rect x="274" y="124" width="190" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
+                  <text x="369" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#92400e">切片: [4, 1024, 7168]</text>
+                  <text x="369" y="176" text-anchor="middle" font-size="10.2" fill="#047857">避免 4 卡重复算 Norm</text>
+                  <text x="369" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">S[1024..2047] 本地规约</text>
                 </g>
                 <g id="par-sp-2" class="val-svg-node">
                   <rect x="500" y="88" width="214" height="118" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
                   <text x="607" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">NPU 2 (TP+SP Rank 2)</text>
-                  <rect x="516" y="124" width="182" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
-                  <text x="607" y="142" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#92400e">Norm/Add 切片: [4, 1024, 7168]</text>
-                  <text x="607" y="176" text-anchor="middle" font-size="10" fill="#047857">支持 Matmul+RS 通算融合</text>
-                  <text x="607" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">S[2048..3071] 本地规约</text>
+                  <rect x="512" y="124" width="190" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
+                  <text x="607" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#92400e">切片: [4, 1024, 7168]</text>
+                  <text x="607" y="176" text-anchor="middle" font-size="10.2" fill="#047857">支持 Matmul+RS 融合</text>
+                  <text x="607" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">S[2048..3071] 本地规约</text>
                 </g>
                 <g id="par-sp-3" class="val-svg-node">
                   <rect x="738" y="88" width="218" height="118" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
                   <text x="847" y="110" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">NPU 3 (TP+SP Rank 3)</text>
-                  <rect x="754" y="124" width="186" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
-                  <text x="847" y="142" text-anchor="middle" font-size="10.4" font-family="monospace" font-weight="700" fill="#92400e">Norm/Add 切片: [4, 1024, 7168]</text>
-                  <text x="847" y="176" text-anchor="middle" font-size="10" fill="#047857">无缝衔接 FusedMoE SP 通道</text>
-                  <text x="847" y="193" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#475569">S[3072..4095] 本地规约</text>
+                  <rect x="750" y="124" width="194" height="28" rx="6" fill="#fef3c7" stroke="#d97706" />
+                  <text x="847" y="142" text-anchor="middle" font-size="10.2" font-family="monospace" font-weight="700" fill="#92400e">切片: [4, 1024, 7168]</text>
+                  <text x="847" y="176" text-anchor="middle" font-size="10.2" fill="#047857">衔接 FusedMoE SP 通道</text>
+                  <text x="847" y="194" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#475569">S[3072..4095] 本地规约</text>
                 </g>
                 <g id="par-sp-comm" class="val-svg-node">
                   <rect x="90" y="242" width="800" height="52" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2" />
-                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1e3a8a">ReduceScatter（出口切回 1/4 序列）⇄ AllGather（入口拼全供 TP 矩阵乘）</text>
-                  <text x="490" y="283" text-anchor="middle" font-size="10.2" fill="#1d4ed8">通信字节数 = 1 次 AllReduce（完全零增量），但省掉 75% 激活显存并解锁 FX 融合 Pass</text>
+                  <text x="490" y="264" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1e3a8a">ReduceScatter（出口切回 1/4 序列）⇄ AllGather（入口拼全供矩阵乘）</text>
+                  <text x="490" y="283" text-anchor="middle" font-size="10.4" fill="#1d4ed8">通信字节数 = 1 次 AllReduce（零增量），省掉 75% 激活显存并解锁 FX 融合 Pass</text>
                 </g>
                 <path id="par-sp-e1" class="val-svg-edge" d="M 131 206 L 131 240" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-end="url(#par-arr-blue)" />
                 <path id="par-sp-e2" class="val-svg-edge" d="M 369 206 L 369 240" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-end="url(#par-arr-blue)" />
@@ -390,33 +329,87 @@
           <div class="val-readout" data-val-readout></div>
         </div>
 
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>并行策略</th>
+                <th>切分维度</th>
+                <th>核心集合通信原语</th>
+                <th>什么时候该选它</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>TP · 张量并行</td>
+                <td>隐藏维 <code>H</code> / 注意力头 <code>N_head</code></td>
+                <td><code>AllReduce</code>（细分 <code>mlp_tp</code> / <code>shared_expert_tp</code> / <code>lmhead_tp</code>）</td>
+                <td>单机高带宽 HCCS 域内压低单步延迟、分摊权重显存</td>
+              </tr>
+              <tr>
+                <td>DP · 数据并行</td>
+                <td>批大小 <code>B</code>（各卡独立请求）</td>
+                <td>Attention <strong>0 通信</strong>；MoE 跨 DP 配合 EP</td>
+                <td>冲系统总吞吐，消除 MLA 下多卡重复存同一份 KV 的浪费</td>
+              </tr>
+              <tr>
+                <td>EP · 专家并行</td>
+                <td>MoE 专家数 <code>E</code>（每卡 <code>E/EP</code> 个）</td>
+                <td><code>AllToAll</code> / <code>Dispatch + Combine</code>（A5 走 MC2 / MegaMoE）</td>
+                <td>把 256+ 路由专家摊到集群各卡，大 MoE 必选</td>
+              </tr>
+              <tr>
+                <td>SP · 序列并行</td>
+                <td>Norm / Residual 序列维 <code>S</code></td>
+                <td><code>ReduceScatter + AllGather</code> 替代 <code>AllReduce</code></td>
+                <td>通信零增量，激活显存直降 <code>1/TP</code>，并解锁通算融合</td>
+              </tr>
+              <tr>
+                <td>PCP · Prefill 上下文并行</td>
+                <td>超长 Prefill 序列 <code>S</code>（首尾配对）</td>
+                <td>KV <code>AllGather</code> / Ring 交换（<code>AscendPCPManager</code>）</td>
+                <td>多卡并联吃掉 64K~256K 长 Prompt，成倍缩短首字延迟</td>
+              </tr>
+              <tr>
+                <td>DCP · Decode 上下文并行</td>
+                <td>历史长 KV 序列维 <code>S_hist</code></td>
+                <td>局部 Attention + 轻量 LSE 规约（<code>dcp_utils.py</code>）</td>
+                <td>突破单卡超长文 Decode 读 KV 的 HBM 带宽天花板</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
         <div class="val-grid-2">
           <div class="val-card accent-rose">
-            <h3><span class="val-chip rose">MoE 木桶效应</span> 为什么 EP 会「一卡忙死、全团干等」？</h3>
+            <h3>MoE 木桶效应：为什么 EP 会「一卡忙死、全团干等」？</h3>
             <p>
-              真实语料中高频专家（如代码/标点/常见语法）路由流量可达冷门专家的 3~5 倍。Combine 同步屏障必须等最慢那张热点卡算完，其余 31 张卡集体空转！
+              真实流量里高频专家（代码、标点、常见词）的路由量可达冷门专家的 3~5 倍。Combine 同步屏障必须等最慢那张热点卡算完，其余 31 张卡只能干等。
             </p>
           </div>
           <div class="val-card accent-emerald">
-            <h3><span class="val-chip emerald">EPLB 解法</span> 专家动态冗余与后台热迁移</h3>
+            <h3>EPLB 解法：专家动态冗余与后台热迁移</h3>
             <p>
-              <code>AscendEPLBController</code>（<code>worker/v2/eplb.py</code>）按窗口统计专家负载，把热点专家克隆到空闲卡的冗余槽位并刷新逻辑→物理映射表，后台异步换权重，不中断在线服务。
+              <code>AscendEPLBController</code> 按窗口统计各专家负载，把热点专家克隆到空闲卡的冗余槽位。后台异步更新权重并刷新映射表，整个过程不中断在线请求。
             </p>
           </div>
         </div>
 
-        <div class="val-anchors">
-          <div class="val-anchors-head">
-            <span class="val-anchors-title">origin/main 源码实证锚点</span>
-            <span class="val-anchors-commit">commit 5f81808e1</span>
+        <details class="val-source-drawer">
+          <summary>
+            <span class="val-source-tag">源码锚点</span>
+            <span>origin/main (5f81808e1) · 多维并行通信组、PCP/DCP 与 EPLB（4 处）</span>
+            <span class="val-source-hint">点击展开</span>
+          </summary>
+          <div class="val-source-body">
+            <ul class="val-anchor-list">
+              <li><span class="val-path">vllm_ascend/distributed/parallel_state.py</span> <span class="val-sym">init_ascend_model_parallel / get_mc2_group / get_mlp_tp_group / get_shared_expert_tp_group / get_otp_group / get_lmhead_tp_group</span> <span class="val-anchor-desc">昇腾全套细粒度并行通信组初始化与查询</span></li>
+              <li><span class="val-path">vllm_ascend/worker/v2/pcp_manager.py</span> <span class="val-sym">AscendPCPManager / AscendPCPAttentionContext</span> <span class="val-anchor-desc">Prefill 上下文并行首尾均衡切片与元数据调度</span></li>
+              <li><span class="val-path">vllm_ascend/worker/dcp_utils.py</span> <span class="val-sym">DCP Utils</span> <span class="val-anchor-desc">Decode 长上下文跨卡 KV 分片与 LSE 归并辅助</span></li>
+              <li><span class="val-path">vllm_ascend/worker/v2/eplb.py</span> <span class="val-sym">AscendEPLBController</span> <span class="val-anchor-desc">配合 <code>ops/fused_moe/eplb.py</code> 与 <code>force_eplb.py</code> 实现在线专家负载均衡</span></li>
+            </ul>
           </div>
-          <ul class="val-anchor-list">
-            <li><span class="val-path">vllm_ascend/distributed/parallel_state.py</span> <span class="val-sym">init_ascend_model_parallel / get_mc2_group / get_mlp_tp_group / get_shared_expert_tp_group / get_otp_group / get_lmhead_tp_group</span> <span class="val-anchor-desc">昇腾全套细粒度并行通信组初始化与查询</span></li>
-            <li><span class="val-path">vllm_ascend/worker/v2/pcp_manager.py</span> <span class="val-sym">AscendPCPManager / AscendPCPAttentionContext</span> <span class="val-anchor-desc">Prefill 上下文并行首尾均衡切片与元数据调度</span></li>
-            <li><span class="val-path">vllm_ascend/worker/dcp_utils.py</span> <span class="val-sym">DCP Utils</span> <span class="val-anchor-desc">Decode 长上下文跨卡 KV 分片与 LSE 归并辅助</span></li>
-            <li><span class="val-path">vllm_ascend/worker/v2/eplb.py</span> <span class="val-sym">AscendEPLBController</span> <span class="val-anchor-desc">配合 <code>ops/fused_moe/eplb.py</code> 与 <code>force_eplb.py</code> 实现在线专家负载均衡</span></li>
-          </ul>
-        </div>
+        </details>
       </section>
 
       <!-- ================================================================
@@ -430,10 +423,10 @@
         </div>
 
         <div class="val-fp-banner tone-amber">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">物理直觉</span>
           <div>
-            <strong>为什么一次验证 K 个草稿 Token 几乎是「免费」的？</strong>
-            Decode 严重卡在显存带宽（Memory-Bound）：把几十 GB 权重从 HBM 搬进 Cube，算 1 个字和顺手并行验 4 个字花的时间几乎一样！便宜草稿先猜 K 个字，大模型 1 步并行批改，接受几个就白赚几倍速度，且通过拒绝采样保证<strong>数学上零精度损失</strong>。
+            <strong>为什么一次验证 K 个草稿字几乎是「免费」的？</strong>
+            Decode 严重卡在显存带宽：把几十 GB 权重搬进 Cube，算 1 个字和顺手并行验 4 个字耗时差不多。先让小模型连猜 K 步，大模型 1 步批改，再靠拒绝采样保证<strong>数学上零精度损失</strong>。
           </div>
         </div>
 
@@ -441,71 +434,74 @@
           <table class="val-table">
             <thead>
               <tr>
-                <th>投机解码路径 (<code>spec_decode/</code>)</th>
-                <th>草稿来源（Draft 来源）</th>
-                <th>单轮猜步 &amp; 核心亮点</th>
+                <th>投机解码后端</th>
+                <th>草稿怎么来</th>
+                <th>单轮亮点与能力</th>
                 <th>典型适用场景</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><span class="val-chip blue">MTP</span><br /><code>AscendMTPSpeculator</code></td>
-                <td>模型自带轻量 MTP 预测头（复用主干 Hidden States）</td>
-                <td>原生低成本预测 1~K 步，权重已随大模型同训</td>
+                <td>MTP<br /><code>AscendMTPSpeculator</code></td>
+                <td>模型自带轻量 MTP 预测头（复用主干隐状态）</td>
+                <td>原生低成本预测 1~K 步，权重随大模型同训</td>
                 <td>DeepSeek-V3 / V4 等原生 MTP 模型主力</td>
               </tr>
               <tr>
-                <td><span class="val-chip violet">Multi-Module MTP</span><br /><code>AscendMultiModuleMTPSpeculator</code></td>
+                <td>Multi-Module MTP<br /><code>AscendMultiModuleMTPSpeculator</code></td>
                 <td>多个独立 MTP 模块依次滚动前向</td>
-                <td>多模块各自专精第 +1/+2/+3 位草稿，支持 ACLGraph 捕获</td>
+                <td>多头各自专精第 +1 / +2 / +3 位，支持 ACLGraph 捕获</td>
                 <td>配备多头 MTP 权重的大模型长步投机</td>
               </tr>
               <tr>
-                <td><span class="val-chip emerald">Eagle</span><br /><code>AscendEagleSpeculator</code></td>
+                <td>Eagle<br /><code>AscendEagleSpeculator</code></td>
                 <td>外挂轻量 1 层 Draft Head（吃主干隐状态 + Token）</td>
-                <td>无需重训主模型，高接受率且兼容通用稠密/MoE 底座</td>
+                <td>免重训主模型，高接受率，兼容稠密与 MoE</td>
                 <td>Qwen / LLaMA 等无原生 MTP 头的模型</td>
               </tr>
               <tr>
-                <td><span class="val-chip">TargetDependentAR</span><br /><code>AscendTargetDependentARSpeculator</code></td>
+                <td>TargetDependentAR<br /><code>AscendTargetDependentARSpeculator</code></td>
                 <td>MTP 与 Eagle 共用的昇腾自回归草稿底座</td>
-                <td>统一封装 GQA / MLA / DSA / SFA 的 Draft 状态与图捕获</td>
+                <td>统一封装 GQA / MLA / DSA / SFA 的 Draft 状态与录图</td>
                 <td>核心基类（含 <code>aclgraph.py</code> 与 <code>sparse_kv_offload.py</code>）</td>
               </tr>
               <tr>
-                <td><span class="val-chip amber">DSpark</span><br /><code>AscendDSparkSpeculator</code></td>
+                <td>DSpark<br /><code>AscendDSparkSpeculator</code></td>
                 <td>专用轻量草稿模型配置（<code>build_dspark_draft_config</code>）</td>
                 <td>经 <code>compute_draft_logits</code> 直接产出草稿，兼容 LMHead TP</td>
                 <td>高接受率定制草稿推理路径</td>
               </tr>
               <tr>
-                <td><span class="val-chip blue">DFlash / DFlash2</span><br /><code>AscendDFlashSpeculator</code></td>
-                <td>面向并行块级草稿的轻量 Flash 草稿网络</td>
-                <td>支持窗口化 FIA/FlashMLA 与专属 <code>aclgraph.py</code>，压低 Draft 时延</td>
+                <td>DFlash / DFlash2<br /><code>AscendDFlashSpeculator</code></td>
+                <td>面向并行块级草稿的轻量 Flash 网络</td>
+                <td>支持窗口化 FIA/FlashMLA 与专属录图，压低草稿时延</td>
                 <td>多步并行起草、追求极致草稿速度</td>
               </tr>
               <tr>
-                <td><span class="val-chip">StandaloneAR</span><br /><code>AscendStandaloneARSpeculator</code></td>
+                <td>StandaloneAR<br /><code>AscendStandaloneARSpeculator</code></td>
                 <td>完全独立的小参数量 Draft 模型</td>
-                <td>不依赖主模型中间隐状态，经典大小模型搭档</td>
-                <td>同族大小模型直接组合投机</td>
+                <td>不依赖主模型中间隐状态，经典大小模型组合</td>
+                <td>同族大小模型直接搭档投机</td>
               </tr>
             </tbody>
           </table>
         </div>
 
-        <div class="val-anchors">
-          <div class="val-anchors-head">
-            <span class="val-anchors-title">origin/main 源码实证锚点</span>
-            <span class="val-anchors-commit">commit 5f81808e1</span>
+        <details class="val-source-drawer">
+          <summary>
+            <span class="val-source-tag">源码锚点</span>
+            <span>origin/main (5f81808e1) · 7 大投机解码后端（4 处）</span>
+            <span class="val-source-hint">点击展开</span>
+          </summary>
+          <div class="val-source-body">
+            <ul class="val-anchor-list">
+              <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py</span> <span class="val-sym">AscendTargetDependentARSpeculator</span> <span class="val-anchor-desc">GQA/MLA/DSA/SFA 共享的昇腾投机底座（配套 <code>aclgraph.py</code> / <code>sparse_kv_offload.py</code>）</span></li>
+              <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/mtp/speculator.py &amp; multi_module_mtp/speculator.py</span> <span class="val-sym">AscendMTPSpeculator / AscendMultiModuleMTPSpeculator</span> <span class="val-anchor-desc">单模块与多模块 MTP 投机实现</span></li>
+              <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/eagle/speculator.py</span> <span class="val-sym">AscendEagleSpeculator</span> <span class="val-anchor-desc">Eagle 外挂草稿头适配与 LMHead TP 采样混入</span></li>
+              <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/dspark/ &amp; dflash/ &amp; dflash2/</span> <span class="val-sym">AscendDSparkSpeculator / AscendDFlashSpeculator / AscendDFlash2Speculator / AscendStandaloneARSpeculator</span> <span class="val-anchor-desc">DSpark、DFlash/DFlash2 与独立草稿模型后端</span></li>
+            </ul>
           </div>
-          <ul class="val-anchor-list">
-            <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py</span> <span class="val-sym">AscendTargetDependentARSpeculator</span> <span class="val-anchor-desc">GQA/MLA/DSA/SFA 共享的昇腾投机底座（配套 <code>aclgraph.py</code> / <code>sparse_kv_offload.py</code>）</span></li>
-            <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/mtp/speculator.py &amp; multi_module_mtp/speculator.py</span> <span class="val-sym">AscendMTPSpeculator / AscendMultiModuleMTPSpeculator</span> <span class="val-anchor-desc">单模块与多模块 MTP 投机实现</span></li>
-            <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/eagle/speculator.py</span> <span class="val-sym">AscendEagleSpeculator</span> <span class="val-anchor-desc">Eagle 外挂草稿头适配与 LMHead TP 采样混入</span></li>
-            <li><span class="val-path">vllm_ascend/worker/v2/spec_decode/dspark/ &amp; dflash/ &amp; dflash2/</span> <span class="val-sym">AscendDSparkSpeculator / AscendDFlashSpeculator / AscendDFlash2Speculator</span> <span class="val-anchor-desc">DSpark 与 DFlash/DFlash2 新一代高速投机后端</span></li>
-          </ul>
-        </div>
+        </details>
       </section>
 
       <!-- ================================================================
@@ -519,63 +515,18 @@
         </div>
 
         <div class="val-fp-banner tone-emerald">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">物理公式</span>
           <div>
-            <strong>搬运字节数 = 参数量 × 位宽！</strong>
-            把权重、激活和 KV Cache 从 BF16（16-bit）压到 8-bit 或 4-bit，显存占用和 HBM 搬运时间直接砍半甚至砍到 <strong>1/4</strong>；再用 Per-Token 动态缩放或 32 元素一组共享 <code>E8M0</code> 指数（Microscaling MXFP），把异常离群值的精度损失死死锁在极小范围内。
+            <strong>搬运字节数 = 参数量 × 位宽。</strong>
+            把权重、激活和 KV Cache 从 BF16（16-bit）压到 8-bit 或 4-bit，显存和带宽耗时直接砍半甚至砍到 <strong>1/4</strong>；再用 Per-Token 动态缩放或每 32 元素共享 <code>E8M0</code> 指数（Microscaling MXFP），牢牢锁住离群值精度。
           </div>
-        </div>
-
-        <div class="val-table-wrap">
-          <table class="val-table">
-            <thead>
-              <tr>
-                <th>量化方案 / QuantType</th>
-                <th>压缩方式与缩放粒度</th>
-                <th>HBM 搬运量（vs BF16）</th>
-                <th>硬件支持与选型建议</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="val-chip blue">W8A8</span><br /><code>w8a8_dynamic.py</code></td>
-                <td>权重 INT8（Per-Channel）+ 激活在线 Per-Token 动态 INT8 / SmoothQuant</td>
-                <td><strong>~50%</strong>（砍半）</td>
-                <td>A2 / A3 / A5 全平台通用，精度近乎无损首选</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip blue">FP8 / W8A8MXFP</span><br /><code>fp8_block.py</code> / <code>w8a8_mxfp8.py</code></td>
-                <td>FP8 分块缩放（<code>W8A8FP8_BLOCK</code>）或 MXFP8 块级 <code>E8M0</code> 缩放</td>
-                <td><strong>~50%</strong></td>
-                <td>动态范围大于 INT8；<code>W8A8MXFP</code> 进 A5 MegaMoE 白名单</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip violet">W4A8MXFP</span><br /><code>w4a8_mxfp4.py</code></td>
-                <td>权重 <strong>4-bit MXFP4</strong> + 激活 8-bit MXFP8（每 32 元素共享 E8M0）</td>
-                <td><strong>~25~30%</strong>（砍至近 1/4）</td>
-                <td><strong>Atlas A5 原生硬件加速 + MegaMoE 支持</strong>，吞吐精度黄金点（PR #22872）</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip amber">W4A4MXFP</span><br /><code>w4a4_mxfp4.py</code></td>
-                <td>权重与激活双 4-bit Microscaling（MXFP4）</td>
-                <td><strong>~25%</strong>（极致压缩）</td>
-                <td>A5 原生支持 + MegaMoE 支持；极限算力带宽，需严格校准</td>
-              </tr>
-              <tr>
-                <td><span class="val-chip emerald">KV Cache 量化</span><br /><code>kv_c8.py</code> / <code>hif8_c8.py</code> / <code>mxfp_c8.py</code></td>
-                <td><code>C8</code>（INT8）/ <code>HIF8</code>（稀疏 MLA 专用）/ <code>MXFP8</code>（FP8 E4M3 + E8M0）/ <code>turboquant</code></td>
-                <td><strong>KV 显存减半</strong></td>
-                <td>把长上下文并发 Batch 上限直接翻倍，兼顾 Decode 读 KV 提速</td>
-              </tr>
-            </tbody>
-          </table>
         </div>
 
         <!-- INTERACTIVE STAGE 2: Speculative Decoding + W4A8MXFP Quantization Dual-Scenario Stepper -->
         <div class="val-stage" id="stage-spec-quant">
           <div class="val-stage-head">
             <div class="val-stage-title">
-              <span>交互动图 2 · 双核心机制分步播放器：投机解码全闭环 &amp; W4A8MXFP 量化矩阵乘</span>
+              <span>交互动图 2 · 双核心机制播放器：投机解码全闭环 &amp; W4A8MXFP 量化矩阵乘</span>
               <span class="val-stage-pill">2 场景 × 4 步交互演练</span>
             </div>
             <div class="val-legend">
@@ -605,11 +556,10 @@
 
               <!-- SCENARIO A: Speculative Decoding (Draft -> Verify -> Accept/Rollback) -->
               <g id="sq-grp-spec">
-                <!-- Step 1: Draft -->
                 <g id="sq-s-draft" class="val-svg-node">
                   <rect x="20" y="26" width="212" height="176" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
                   <text x="126" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400e">1. Draft 便宜连猜 (K=3)</text>
-                  <text x="126" y="70" text-anchor="middle" font-size="10.2" fill="#b45309">MTP / Eagle 轻量预测头</text>
+                  <text x="126" y="70" text-anchor="middle" font-size="10.4" fill="#b45309">MTP / Eagle 轻量预测头</text>
                   <rect x="38" y="84" width="176" height="28" rx="6" fill="#ffffff" stroke="#cbd5e1" />
                   <text x="126" y="102" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">已定前缀: "...昇"</text>
                   <rect x="38" y="122" width="52" height="32" rx="6" fill="#fef3c7" stroke="#d97706" />
@@ -618,26 +568,24 @@
                   <text x="126" y="142" text-anchor="middle" font-size="12" font-weight="750" fill="#92400e">A5</text>
                   <rect x="162" y="122" width="52" height="32" rx="6" fill="#fef3c7" stroke="#d97706" />
                   <text x="188" y="142" text-anchor="middle" font-size="12" font-weight="750" fill="#92400e">加</text>
-                  <text x="126" y="182" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#b45309">耗时极短，权重小 10~50x</text>
+                  <text x="126" y="182" text-anchor="middle" font-size="10" font-family="monospace" fill="#b45309">耗时极短，权重小 10~50x</text>
                 </g>
 
-                <!-- Step 2: Parallel Verify -->
                 <g id="sq-s-verify" class="val-svg-node">
                   <rect x="268" y="26" width="218" height="176" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
                   <text x="377" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1e3a8a">2. Target 1 次并行验</text>
-                  <text x="377" y="70" text-anchor="middle" font-size="10.2" fill="#1d4ed8">只搬 1 次权重，顺手算 4 列</text>
+                  <text x="377" y="70" text-anchor="middle" font-size="10.4" fill="#1d4ed8">只搬 1 次权重，顺手算 4 列</text>
                   <rect x="286" y="84" width="182" height="58" rx="8" fill="#1d4ed8" />
                   <text x="377" y="108" text-anchor="middle" font-size="11.5" font-weight="750" fill="#ffffff">Target Model Forward</text>
-                  <text x="377" y="127" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#dbeafe">Input: ["昇","腾","A5","加"]</text>
-                  <text x="377" y="164" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#1e3a8a">一次吐出 4 组真实概率 P₁..P₄</text>
-                  <text x="377" y="184" text-anchor="middle" font-size="9.8" fill="#047857">耗时 ≈ 单 Token Decode (免费!)</text>
+                  <text x="377" y="127" text-anchor="middle" font-size="10" font-family="monospace" fill="#dbeafe">["昇","腾","A5","加"]</text>
+                  <text x="377" y="164" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#1e3a8a">一次吐出 4 组概率 P₁..P₄</text>
+                  <text x="377" y="184" text-anchor="middle" font-size="10" fill="#047857">耗时 ≈ 单字 Decode (几乎免费)</text>
                 </g>
 
-                <!-- Step 3: Rejection Sampling -->
                 <g id="sq-s-check" class="val-svg-node">
                   <rect x="522" y="26" width="218" height="176" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
                   <text x="631" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#4c1d95">3. 拒绝采样逐位批改</text>
-                  <text x="631" y="70" text-anchor="middle" font-size="10.2" fill="#6d28d9">数学无损对齐目标分布 P</text>
+                  <text x="631" y="70" text-anchor="middle" font-size="10.4" fill="#6d28d9">数学无损对齐目标分布 P</text>
                   <rect x="540" y="84" width="182" height="28" rx="6" fill="#ecfdf5" stroke="#047857" />
                   <text x="631" y="102" text-anchor="middle" font-size="10.8" font-weight="700" fill="#065f46">位 1 "腾" → 通过 ✓ (Accept)</text>
                   <rect x="540" y="120" width="182" height="28" rx="6" fill="#ecfdf5" stroke="#047857" />
@@ -646,21 +594,19 @@
                   <text x="631" y="174" text-anchor="middle" font-size="10.8" font-weight="700" fill="#9f1239">位 3 "加" ✗ → 纠正为 "速"</text>
                 </g>
 
-                <!-- Step 4: Output & KV Rollback -->
                 <g id="sq-s-out" class="val-svg-node">
                   <rect x="776" y="26" width="184" height="176" rx="12" fill="#ecfdf5" stroke="#047857" stroke-width="2" />
                   <text x="868" y="50" text-anchor="middle" font-size="12.5" font-weight="800" fill="#065f46">4. 吐字 + KV 回滚</text>
                   <rect x="794" y="68" width="148" height="44" rx="8" fill="#047857" />
                   <text x="868" y="87" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff">+3 无损 Token!</text>
-                  <text x="868" y="103" text-anchor="middle" font-size="10" font-family="monospace" fill="#d1fae5">"腾" + "A5" + "速"</text>
-                  <text x="868" y="138" text-anchor="middle" font-size="10.2" fill="#065f46">保留前 2 位草稿 KV 槽</text>
-                  <text x="868" y="158" text-anchor="middle" font-size="10.2" fill="#be123c">丢弃被拒位置 3 的 KV</text>
-                  <text x="868" y="182" text-anchor="middle" font-size="10.5" font-weight="800" fill="#047857">单步吞吐 = 3.0x</text>
+                  <text x="868" y="104" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#d1fae5">"腾" + "A5" + "速"</text>
+                  <text x="868" y="138" text-anchor="middle" font-size="10.4" fill="#065f46">保留前 2 位草稿 KV 槽</text>
+                  <text x="868" y="158" text-anchor="middle" font-size="10.4" fill="#be123c">丢弃被拒位置 3 的 KV</text>
+                  <text x="868" y="182" text-anchor="middle" font-size="10.8" font-weight="800" fill="#047857">单步吞吐 = 3.0x</text>
                 </g>
 
-                <!-- Bottom Bar Summary -->
                 <rect x="20" y="226" width="940" height="54" rx="10" fill="#f8fafc" stroke="#cbd5e1" />
-                <text x="490" y="249" text-anchor="middle" font-size="11.8" font-weight="750" fill="#1e293b">核心数学保证：拒绝采样按 min(1, P/Q) 接受，拒绝处从 norm(max(0, P - Q)) 重采样 → 最终分布 ≡ 原大模型 100% 严格等价</text>
+                <text x="490" y="249" text-anchor="middle" font-size="11.8" font-weight="750" fill="#1e293b">数学保证：按 min(1, P/Q) 接受，拒绝处从 norm(max(0, P - Q)) 重采样 → 最终分布 ≡ 原大模型 100% 等价</text>
                 <text x="490" y="269" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#475569">源码：vllm_ascend/worker/v2/spec_decode/rejection_sampler_utils.py</text>
 
                 <path id="sq-s-e1" class="val-svg-edge" d="M 232 114 L 266 114" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#sq-arr-amber)" />
@@ -670,51 +616,47 @@
 
               <!-- SCENARIO B: W4A8MXFP Quantized GEMM Dataflow -->
               <g id="sq-grp-quant" style="display:none;">
-                <!-- Activation Quant Path -->
                 <g id="sq-q-act" class="val-svg-node">
-                  <rect x="20" y="22" width="256" height="106" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
-                  <text x="148" y="45" text-anchor="middle" font-size="12.2" font-weight="800" fill="#92400e">1. 激活在线量化 → MXFP8</text>
-                  <text x="148" y="66" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">输入 X: [M, K] (BF16, 2B)</text>
-                  <rect x="38" y="78" width="220" height="36" rx="7" fill="#fef3c7" stroke="#d97706" />
-                  <text x="148" y="94" text-anchor="middle" font-size="10" font-family="monospace" font-weight="700" fill="#92400e">每 32 元素共享 1 个 Scale_X (E8M0)</text>
-                  <text x="148" y="109" text-anchor="middle" font-size="9.5" fill="#b45309">X_fp8 (1 byte/elem) → 访存减半</text>
+                  <rect x="20" y="22" width="260" height="106" rx="11" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+                  <text x="150" y="45" text-anchor="middle" font-size="12.2" font-weight="800" fill="#92400e">1. 激活在线量化 → MXFP8</text>
+                  <text x="150" y="66" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">输入 X: [M, K] (BF16, 2B)</text>
+                  <rect x="34" y="78" width="232" height="36" rx="7" fill="#fef3c7" stroke="#d97706" />
+                  <text x="150" y="94" text-anchor="middle" font-size="9.8" font-family="monospace" font-weight="700" fill="#92400e">32 元素共享 Scale_X (E8M0)</text>
+                  <text x="150" y="109" text-anchor="middle" font-size="9.6" fill="#b45309">X_fp8 (1B/elem) → 访存减半</text>
                 </g>
 
-                <!-- Weight MXFP4 Path -->
                 <g id="sq-q-wgt" class="val-svg-node">
-                  <rect x="20" y="154" width="256" height="114" rx="11" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
-                  <text x="148" y="177" text-anchor="middle" font-size="12.2" font-weight="800" fill="#4c1d95">2. 权重离线存储 → MXFP4</text>
-                  <text x="148" y="198" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">权重 W: [K, N] (4-bit 打包)</text>
-                  <rect x="38" y="210" width="220" height="42" rx="7" fill="#ede9fe" stroke="#7c3aed" />
-                  <text x="148" y="227" text-anchor="middle" font-size="10" font-family="monospace" font-weight="700" fill="#5b21b6">0.5 byte/elem + Block Scale_W (E8M0)</text>
-                  <text x="148" y="244" text-anchor="middle" font-size="9.8" font-weight="700" fill="#047857">★ HBM 权重搬运量砍至 BF16 的 1/4!</text>
+                  <rect x="20" y="154" width="260" height="114" rx="11" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.8" />
+                  <text x="150" y="177" text-anchor="middle" font-size="12.2" font-weight="800" fill="#4c1d95">2. 权重离线存储 → MXFP4</text>
+                  <text x="150" y="198" text-anchor="middle" font-size="10.2" font-family="monospace" fill="#334155">权重 W: [K, N] (4-bit 打包)</text>
+                  <rect x="34" y="210" width="232" height="42" rx="7" fill="#ede9fe" stroke="#7c3aed" />
+                  <text x="150" y="227" text-anchor="middle" font-size="9.8" font-family="monospace" font-weight="700" fill="#5b21b6">0.5B/elem + Scale_W (E8M0)</text>
+                  <text x="150" y="244" text-anchor="middle" font-size="9.8" font-weight="700" fill="#047857">★ HBM 权重搬运砍至 BF16 的 1/4</text>
                 </g>
 
-                <!-- A5 Cube Native Microscaling MMA -->
                 <g id="sq-q-cube" class="val-svg-node">
                   <rect x="342" y="48" width="320" height="196" rx="14" fill="#1e3a8a" stroke="#1d4ed8" stroke-width="2.2" />
                   <text x="502" y="76" text-anchor="middle" font-size="13" font-weight="800" fill="#ffffff">3. Ascend A5 Cube 原生 MX 乘加</text>
-                  <text x="502" y="97" text-anchor="middle" font-size="10.2" fill="#bfdbfe">硬件直接消费 32-elem Block Scale，免软件反量化</text>
-                  <rect x="364" y="114" width="276" height="54" rx="8" fill="#1d4ed8" stroke="#93c5fd" />
-                  <text x="502" y="137" text-anchor="middle" font-size="11.5" font-family="monospace" font-weight="750" fill="#ffffff">Acc += (X_fp8 · W_fp4) × 2^(E_x + E_w)</text>
-                  <text x="502" y="156" text-anchor="middle" font-size="9.8" fill="#dbeafe">块级指数对齐直接融在 Cube 乘加微指令中</text>
-                  <rect x="364" y="182" width="276" height="44" rx="8" fill="#0f172a" stroke="#38bdf8" />
+                  <text x="502" y="97" text-anchor="middle" font-size="10.2" fill="#bfdbfe">硬件直接消费块级 Scale，免软件反量化</text>
+                  <rect x="360" y="114" width="284" height="54" rx="8" fill="#1d4ed8" stroke="#93c5fd" />
+                  <text x="502" y="137" text-anchor="middle" font-size="11" font-family="monospace" font-weight="750" fill="#ffffff">Acc += (X_fp8·W_fp4) × 2^(Ex+Ew)</text>
+                  <text x="502" y="156" text-anchor="middle" font-size="9.8" fill="#dbeafe">块级指数对齐直接融在 Cube 微指令中</text>
+                  <rect x="360" y="182" width="284" height="44" rx="8" fill="#0f172a" stroke="#38bdf8" />
                   <text x="502" y="201" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#38bdf8">FP32 高精度累加器防溢出</text>
-                  <text x="502" y="218" text-anchor="middle" font-size="9.5" fill="#94a3b8">兼容 MegaMoE 融合算子 (A5_SUPPORT_MEGA_MOE)</text>
+                  <text x="502" y="218" text-anchor="middle" font-size="9.6" fill="#94a3b8">原生进入 A5 MegaMoE 白名单</text>
                 </g>
 
-                <!-- Dequant Output -->
                 <g id="sq-q-out" class="val-svg-node">
                   <rect x="726" y="72" width="234" height="148" rx="12" fill="#ecfdf5" stroke="#047857" stroke-width="2" />
                   <text x="843" y="99" text-anchor="middle" font-size="12.5" font-weight="800" fill="#065f46">4. 输出写回 BF16</text>
                   <rect x="746" y="116" width="194" height="36" rx="7" fill="#047857" />
                   <text x="843" y="139" text-anchor="middle" font-size="11.2" font-family="monospace" font-weight="750" fill="#ffffff">Y: [M, N] (BF16)</text>
-                  <text x="843" y="176" text-anchor="middle" font-size="10.2" font-weight="700" fill="#065f46">带宽减负 ~70% · 精度近 FP8</text>
-                  <text x="843" y="196" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#047857">w4a8_mxfp4.py (PR #22872)</text>
+                  <text x="843" y="176" text-anchor="middle" font-size="10.4" font-weight="700" fill="#065f46">带宽减负 ~70% · 精度近 FP8</text>
+                  <text x="843" y="196" text-anchor="middle" font-size="9.8" font-family="monospace" fill="#047857">w4a8_mxfp4.py (PR #22872)</text>
                 </g>
 
-                <path id="sq-q-e1" class="val-svg-edge" d="M 276 75 L 340 112" fill="none" stroke="#d97706" stroke-width="2.6" marker-end="url(#sq-arr-amber)" />
-                <path id="sq-q-e2" class="val-svg-edge" d="M 276 210 L 340 176" fill="none" stroke="#6d28d9" stroke-width="2.6" marker-end="url(#sq-arr-violet)" />
+                <path id="sq-q-e1" class="val-svg-edge" d="M 280 75 L 340 112" fill="none" stroke="#d97706" stroke-width="2.6" marker-end="url(#sq-arr-amber)" />
+                <path id="sq-q-e2" class="val-svg-edge" d="M 280 210 L 340 176" fill="none" stroke="#6d28d9" stroke-width="2.6" marker-end="url(#sq-arr-violet)" />
                 <path id="sq-q-e3" class="val-svg-edge" d="M 662 146 L 724 146" fill="none" stroke="#047857" stroke-width="2.6" marker-end="url(#sq-arr-emerald)" />
               </g>
             </svg>
@@ -723,18 +665,66 @@
           <div class="val-readout" data-val-readout></div>
         </div>
 
-        <div class="val-anchors">
-          <div class="val-anchors-head">
-            <span class="val-anchors-title">origin/main 源码实证锚点</span>
-            <span class="val-anchors-commit">commit 5f81808e1</span>
-          </div>
-          <ul class="val-anchor-list">
-            <li><span class="val-path">vllm_ascend/quantization/quant_type.py</span> <span class="val-sym">QuantType (10种) / A5_SUPPORT_MEGA_MOE_QUANT_TYPES</span> <span class="val-anchor-desc">全量量化类型枚举与 A5 MegaMoE 量化白名单（<code>W4A4MXFP / W4A8MXFP / W8A8MXFP</code>）</span></li>
-            <li><span class="val-path">vllm_ascend/quantization/methods/w8a8/</span> <span class="val-sym">w8a8_dynamic.py / w8a8_mxfp8.py / fp8_block.py</span> <span class="val-anchor-desc">INT8 动态量化、MXFP8 与分块 FP8 线性/MoE 算子实现</span></li>
-            <li><span class="val-path">vllm_ascend/quantization/methods/w4a8/ &amp; w4a4/</span> <span class="val-sym">w4a8_mxfp4.py / w4a4_mxfp4.py</span> <span class="val-anchor-desc">Ascend A5 Microscaling 4-bit 权重/激活量化核心实现</span></li>
-            <li><span class="val-path">vllm_ascend/quantization/methods/kv_cache/</span> <span class="val-sym">kv_c8.py / hif8_c8.py / mxfp_c8.py / turboquant/</span> <span class="val-anchor-desc">INT8 C8、稀疏 MLA 专用 HiF8、稠密 MXFP8 与 TurboQuant KV Cache 压缩</span></li>
-          </ul>
+        <div class="val-table-wrap">
+          <table class="val-table">
+            <thead>
+              <tr>
+                <th>量化方案</th>
+                <th>压缩方式与缩放粒度</th>
+                <th>HBM 搬运量（vs BF16）</th>
+                <th>硬件支持与选型建议</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>W8A8<br /><code>w8a8_dynamic.py</code></td>
+                <td>权重 INT8（Per-Channel）+ 激活在线 Per-Token 动态 INT8 / SmoothQuant</td>
+                <td><strong>~50%</strong>（砍半）</td>
+                <td>A2 / A3 / A5 全平台通用，精度近乎无损首选</td>
+              </tr>
+              <tr>
+                <td>FP8 / W8A8MXFP<br /><code>fp8_block / w8a8_mxfp8</code></td>
+                <td>FP8 分块缩放（<code>W8A8FP8_BLOCK</code>）或 MXFP8 块级 <code>E8M0</code></td>
+                <td><strong>~50%</strong></td>
+                <td>动态范围大于 INT8；<code>W8A8MXFP</code> 进 A5 MegaMoE 白名单</td>
+              </tr>
+              <tr>
+                <td>W4A8MXFP<br /><code>w4a8_mxfp4.py</code></td>
+                <td>权重 <strong>4-bit MXFP4</strong> + 激活 8-bit MXFP8（每 32 元素共享 E8M0）</td>
+                <td><strong>~25~30%</strong>（近 1/4）</td>
+                <td><strong>Atlas A5 原生加速 + MegaMoE 支持</strong>，吞吐精度黄金点（PR <code>#22872</code>）</td>
+              </tr>
+              <tr>
+                <td>W4A4MXFP<br /><code>w4a4_mxfp4.py</code></td>
+                <td>权重与激活双 4-bit Microscaling（MXFP4）</td>
+                <td><strong>~25%</strong>（极致压缩）</td>
+                <td>A5 原生 + MegaMoE 支持；极限算力带宽，需严格校准</td>
+              </tr>
+              <tr>
+                <td>KV Cache 量化<br /><code>kv_c8 / hif8_c8 / mxfp_c8</code></td>
+                <td><code>C8</code>（INT8）/ <code>HIF8</code>（稀疏 MLA）/ <code>MXFP8</code> / <code>turboquant</code></td>
+                <td><strong>KV 显存减半</strong></td>
+                <td>把长上下文并发上限翻倍，同时加快 Decode 读 KV</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
+
+        <details class="val-source-drawer">
+          <summary>
+            <span class="val-source-tag">源码锚点</span>
+            <span>origin/main (5f81808e1) · 10 种 QuantType 与 KV 量化（4 处）</span>
+            <span class="val-source-hint">点击展开</span>
+          </summary>
+          <div class="val-source-body">
+            <ul class="val-anchor-list">
+              <li><span class="val-path">vllm_ascend/quantization/quant_type.py</span> <span class="val-sym">QuantType (10种) / A5_SUPPORT_MEGA_MOE_QUANT_TYPES</span> <span class="val-anchor-desc">全量量化类型枚举与 A5 MegaMoE 量化白名单（<code>W4A4MXFP / W4A8MXFP / W8A8MXFP</code>）</span></li>
+              <li><span class="val-path">vllm_ascend/quantization/methods/w8a8/</span> <span class="val-sym">w8a8_dynamic.py / w8a8_mxfp8.py / fp8_block.py</span> <span class="val-anchor-desc">INT8 动态量化、MXFP8 与分块 FP8 线性/MoE 算子实现</span></li>
+              <li><span class="val-path">vllm_ascend/quantization/methods/w4a8/ &amp; w4a4/</span> <span class="val-sym">w4a8_mxfp4.py / w4a4_mxfp4.py</span> <span class="val-anchor-desc">Ascend A5 Microscaling 4-bit 权重/激活量化核心实现</span></li>
+              <li><span class="val-path">vllm_ascend/quantization/methods/kv_cache/</span> <span class="val-sym">kv_c8.py / hif8_c8.py / mxfp_c8.py / turboquant/</span> <span class="val-anchor-desc">INT8 C8、稀疏 MLA 专用 HiF8、稠密 MXFP8 与 TurboQuant KV Cache 压缩</span></li>
+            </ul>
+          </div>
+        </details>
       </section>
 
       <!-- ================================================================
@@ -748,55 +738,55 @@
         </div>
 
         <div class="val-fp-banner tone-violet">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">工程拼图</span>
           <div>
-            <strong>商用推理引擎不能只跑单一稠密裸模型！</strong>
-            同卡多业务微调靠 LoRA 动态插拔，超大容量知识查表靠 Engram 移出 HBM，边缘推理卡 310P 则用隔离目录树兜底硬件差异，三者均不污染主干逻辑。
+            <strong>商用推理引擎不能只跑单一稠密裸模型。</strong>
+            同卡多业务微调靠 LoRA 动态插拔，海量静态知识查表靠 Engram 挪出 HBM，边缘推理卡 310P 则用独立目录树隔离差异，三者互不污染主干。
           </div>
         </div>
 
         <div class="val-grid-3">
           <div class="val-card accent-blue">
-            <h3><span class="val-chip blue">多租户</span> LoRA 动态插拔</h3>
+            <h3>1. LoRA 动态多租户</h3>
             <p>
-              一份基座权重服务百个业务微调版本！<code>PunicaWrapperNPU</code> 调度昇腾 <code>BGMV / SGMV</code> 核按请求动态叠加低秩 <code>ΔW=A·B</code>，并已打通 MoE 层 LoRA（<code>lora/fused_moe.py</code>）。
+              一份基座权重同时服务上百个业务微调版。<code>PunicaWrapperNPU</code> 调度昇腾 BGMV / SGMV 核按请求动态叠加低秩矩阵，并已打通 MoE 层 LoRA。
             </p>
           </div>
           <div class="val-card accent-emerald">
-            <h3><span class="val-chip emerald">外挂记忆</span> Engram 异步查表</h3>
+            <h3>2. Engram 外挂记忆表</h3>
             <p>
-              <code>shared_engram.py</code> 与 <code>shared_engram_rdma.py</code> 把海量静态记忆表托管到共享内存或远端 RDMA 池（<code>SharedPoolOwner</code>）；配 <code>multistream_engram_overlap</code> 异步查表，不占宝贵 HBM。
+              把超大容量静态记忆表托管到跨进程共享内存或远端 RDMA 池（<code>SharedPoolOwner</code>）。配合副流异步查表，不占宝贵的 NPU HBM。
             </p>
           </div>
           <div class="val-card accent-amber">
-            <h3><span class="val-chip amber">边缘适配</span> Atlas 310P 隔离树</h3>
+            <h3>3. Atlas 310P 隔离适配树</h3>
             <p>
-              边缘卡 310P 算子与图能力与训练/推理旗舰卡差异大，代码库在 <code>vllm_ascend/_310p/</code> 独立维护 68 个文件（含专属 <code>model_runner.py</code>、量化与 Attention），互不拖累演进。
+              边缘卡 310P 的算子与图能力与旗舰卡差异很大。仓库在 <code>vllm_ascend/_310p/</code> 独立维护 68 个文件（含专属执行器、量化与注意力），互不拖累演进。
             </p>
           </div>
         </div>
 
-        <div class="val-anchors">
-          <div class="val-anchors-head">
-            <span class="val-anchors-title">origin/main 源码实证锚点</span>
-            <span class="val-anchors-commit">commit 5f81808e1</span>
+        <details class="val-source-drawer">
+          <summary>
+            <span class="val-source-tag">源码锚点</span>
+            <span>origin/main (5f81808e1) · LoRA、Engram 与 310P 适配（3 处）</span>
+            <span class="val-source-hint">点击展开</span>
+          </summary>
+          <div class="val-source-body">
+            <ul class="val-anchor-list">
+              <li><span class="val-path">vllm_ascend/lora/punica_npu.py</span> <span class="val-sym">PunicaWrapperNPU / lora_ops.py / fused_moe.py / quant_moe.py</span> <span class="val-anchor-desc">昇腾 BGMV/SGMV LoRA 算子包装与 MoE/量化 LoRA 适配</span></li>
+              <li><span class="val-path">vllm_ascend/shared_engram.py &amp; shared_engram_rdma.py</span> <span class="val-sym">SharedPoolOwner / multistream_engram_overlap</span> <span class="val-anchor-desc">跨进程共享与 RDMA 外挂记忆表服务（非独立 <code>engram/</code> 顶层目录）</span></li>
+              <li><span class="val-path">vllm_ascend/_310p/</span> <span class="val-sym">68 个 .py 独立适配树</span> <span class="val-anchor-desc">Atlas 310P 专属 Worker/ModelRunner、Attention、Quant 与 KV 布局隔离层</span></li>
+            </ul>
           </div>
-          <ul class="val-anchor-list">
-            <li><span class="val-path">vllm_ascend/lora/punica_npu.py</span> <span class="val-sym">PunicaWrapperNPU / lora_ops.py / fused_moe.py / quant_moe.py</span> <span class="val-anchor-desc">昇腾 BGMV/SGMV LoRA 算子包装与 MoE/量化 LoRA 适配</span></li>
-            <li><span class="val-path">vllm_ascend/shared_engram.py &amp; shared_engram_rdma.py</span> <span class="val-sym">SharedPoolOwner / persistent Engram service</span> <span class="val-anchor-desc">跨进程共享与 RDMA 外挂记忆表服务（非独立 <code>engram/</code> 顶层目录）</span></li>
-            <li><span class="val-path">vllm_ascend/_310p/</span> <span class="val-sym">68 个 .py 独立适配树</span> <span class="val-anchor-desc">Atlas 310P 专属 Worker/ModelRunner、Attention、Quant 与 KV 布局隔离层</span></li>
-          </ul>
-        </div>
+        </details>
 
         <div class="val-links-bar">
           <span class="val-links-label">延伸精读：</span>
-          <a class="val-link-pill pr" href="../prs/pr-22872/index.html">PR #22872 · DSV4 W4A8MXFP / PCP=4</a>
-          <a class="val-link-pill pr" href="../prs/pr-21892/index.html">PR #21892 · PCP × HiSparse 图解</a>
-          <a class="val-link-pill pr" href="../prs/topics/pcp.html">专题 · PCP 原生设计</a>
-          <a class="val-link-pill pr" href="../prs/topics/hisparse-pcp.html">专题 · HiSparse + PCP 组合</a>
+          <a class="val-link-pill pr" href="../prs/pr-22872/index.html">PR #22872 · W4A8MXFP / PCP=4</a>
+          <a class="val-link-pill pr" href="../prs/pr-21892/index.html">PR #21892 · PCP × HiSparse</a>
+          <a class="val-link-pill pr" href="../prs/topics/pcp.html">专题 · PCP 设计</a>
           <a class="val-link-pill wiki" href="../wiki/context-parallel.html">Wiki · 上下文并行</a>
-          <a class="val-link-pill wiki" href="../wiki/load-balancing.html">Wiki · DPLB 与 EPLB</a>
-          <a class="val-link-pill wiki" href="../wiki/ep-communication.html">Wiki · EP 通信与融合</a>
           <a class="val-link-pill wiki" href="../wiki/speculation.html">Wiki · 投机解码</a>
           <a class="val-link-pill wiki" href="../wiki/quantization.html">Wiki · 量化推理</a>
         </div>
@@ -826,8 +816,8 @@
             label: "TP = 4（切 H / Weight）",
             badge: "TP = 4",
             tone: "blue",
-            headline: "权重按列/行切 1/4 放到 4 张卡，出口用 AllReduce 求和还原完整张量",
-            insight: "单卡只需存 1/4 权重并算 1/4 矩阵乘，显著压低单步时延；代价是每层 Attention 与 MLP 出口都要做一次全量 AllReduce，适合机内高带宽 HCCS 域。",
+            headline: "权重按列/行切 1/4 放到 4 张卡，出口用 AllReduce 求和拼回",
+            insight: "单卡只需存 1/4 权重并算 1/4 矩阵乘，显著压低单步时延。代价是每层 Attention 与 MLP 出口都要做一次全量 AllReduce，适合机内高带宽 HCCS 域。",
             showGroups: ["par-grp-tp"],
             activeIds: ["par-tp-0", "par-tp-1", "par-tp-2", "par-tp-3", "par-tp-comm"],
             edgeIds: ["par-tp-e1", "par-tp-e2", "par-tp-e3", "par-tp-e4"],
@@ -843,8 +833,8 @@
             label: "DP = 4（切 B 批大小）",
             badge: "DP = 4",
             tone: "emerald",
-            headline: "4 条请求拆给 4 张卡各自独跑，Attention 阶段彻底零跨卡通信",
-            insight: "每卡处理 [B=1, 4096, 7168] 并独占本条请求的 KV Cache，消除多卡重复存同一份 MLA KV 的浪费。仅在步间同步 num_tokens_across_dp，是拉满并发吞吐的基石。",
+            headline: "4 条请求拆给 4 张卡各自独跑，Attention 阶段零跨卡通信",
+            insight: "每卡只算 [B=1, 4096, 7168] 并独占本条请求的 KV Cache，彻底消除多卡重复存 MLA KV 的浪费。仅步间同步 num_tokens_across_dp，是拉高并发吞吐的基石。",
             showGroups: ["par-grp-dp"],
             activeIds: ["par-dp-0", "par-dp-1", "par-dp-2", "par-dp-3", "par-dp-comm"],
             edgeIds: ["par-dp-e1", "par-dp-e2", "par-dp-e3", "par-dp-e4"],
@@ -860,8 +850,8 @@
             label: "EP = 4（切 MoE 专家 E=256）",
             badge: "EP = 4",
             tone: "violet",
-            headline: "256 个专家均分给 4 张卡（每卡 64 个），Token 按 Router 跨卡发往对应专家",
-            insight: "通过 AllToAll Dispatch 把 Token 送到目标专家所在卡，本地 GroupedMatmul 算完再 Combine 回原卡。若某专家流量暴涨引发木桶效应，交由 EPLB 动态冗余迁移化解。",
+            headline: "256 个专家均分给 4 张卡，Token 按 Router 跨卡发往对应专家",
+            insight: "通过 AllToAll Dispatch 把 Token 送到目标专家所在卡，本地算完再 Combine 回原卡。若某热点专家流量暴涨引发木桶等待，交由 EPLB 动态冗余迁移化解。",
             showGroups: ["par-grp-ep"],
             activeIds: ["par-ep-0", "par-ep-1", "par-ep-2", "par-ep-3", "par-ep-comm"],
             edgeIds: ["par-ep-e1", "par-ep-e2", "par-ep-e3", "par-ep-e4"],
@@ -877,8 +867,8 @@
             label: "PCP = 4（切长序列 S=4096）",
             badge: "PCP = 4",
             tone: "blue",
-            headline: "超长 Prefill 序列按「首尾配对」切 4 份，4 卡均衡吃掉因果三角计算量",
-            insight: "如果顺序直切，最后一张卡要看全量历史 KV、计算量是第一张卡的 7 倍！AscendPCPManager 把最前块和最后块配对分给同一卡，再通过 KV AllGather/Ring 并行算完 Prefill，TTFT 近似除以 4。",
+            headline: "超长 Prefill 按「首尾配对」切 4 份，均衡吃掉因果三角计算量",
+            insight: "如果顺序直切，最后一张卡要看全量历史 KV、计算量是首卡的 7 倍。AscendPCPManager 把最前和最后块配对分给同卡，再经 KV AllGather / Ring 并行跑完，TTFT 近似除以 4。",
             showGroups: ["par-grp-pcp"],
             activeIds: ["par-pcp-0", "par-pcp-1", "par-pcp-2", "par-pcp-3", "par-pcp-comm"],
             edgeIds: ["par-pcp-e1", "par-pcp-e2", "par-pcp-e3", "par-pcp-e4"],
@@ -895,7 +885,7 @@
             badge: "SP = 4",
             tone: "amber",
             headline: "把 TP 的 AllReduce 拆成 ReduceScatter + AllGather，激活显存直降 75%",
-            insight: "纯 TP 下每张卡都要完整保存并重复计算 LayerNorm 与残差张量 [4, 4096, 7168]。开启 SP 后非 GEMM 层只留 [4, 1024, 7168]，通信总字节数零增加，还解锁 Matmul+ReduceScatter 融合 Pass。",
+            insight: "纯 TP 下每卡都重复存并重复算 LayerNorm 与残差。开启 SP 后非 GEMM 层只留 1/4 序列，总通信字节数零增加，还解锁 Matmul+ReduceScatter 融合 Pass。",
             showGroups: ["par-grp-sp"],
             activeIds: ["par-sp-0", "par-sp-1", "par-sp-2", "par-sp-3", "par-sp-comm"],
             edgeIds: ["par-sp-e1", "par-sp-e2", "par-sp-e3", "par-sp-e4"],
@@ -923,7 +913,7 @@
               {
                 badge: "Step 1/4 · 便宜草稿",
                 title: "MTP / Eagle 轻量头快速连猜 K=3 个候选 Token",
-                caption: "紧接当前输出「昇」，参数量不到主模型 1/20 的草稿头瞬间连吐 3 个猜测：['腾', 'A5', '加']。因为草稿权重极小，这一步几乎不占 HBM 搬运时间。",
+                caption: "紧接当前输出「昇」，参数不到主模型 1/20 的草稿头瞬间连吐 3 个猜测：['腾', 'A5', '加']。草稿权重极小，几乎不占 HBM 搬运时间。",
                 tensor: ["draft_tokens: ['腾', 'A5', '加'] (K=3)", "草稿概率分布: Q₁, Q₂, Q₃"],
                 highlightClass: "tone-amber",
                 activeIds: ["sq-s-draft"],
@@ -935,8 +925,8 @@
               },
               {
                 badge: "Step 2/4 · 并行批改",
-                title: "大模型 1 次 Forward 同时验证 4 个位置，几乎白嫖算力！",
-                caption: "把 ['昇','腾','A5','加'] 拼成 [B, 4, H] 喂给 Target Model。由于 Decode 受限于读权重带宽，搬 1 次权重算 4 列与算 1 列耗时几乎相同，顺手产出 4 组真实概率 P₁..P₄。",
+                title: "大模型 1 次 Forward 并行验证 4 个位置，几乎白嫖算力",
+                caption: "把 ['昇','腾','A5','加'] 拼成 [B, 4, H] 喂给大模型。Decode 受限于读权重带宽，搬 1 次权重算 4 列与算 1 列耗时差不多，顺手产出 P₁..P₄。",
                 tensor: ["Target Input: [B, K+1=4, H]", "Target Logits: [B, 4, Vocab]"],
                 highlightClass: "tone-blue",
                 activeIds: ["sq-s-verify"],
@@ -948,8 +938,8 @@
               },
               {
                 badge: "Step 3/4 · 拒绝采样",
-                title: "逐位对齐目标分布：前 2 位接受，第 3 位拒绝并原地重采样",
-                caption: "位置 1「腾」与位置 2「A5」满足拒绝采样接受条件 ✓；位置 3「加」被拒 ✗，立刻用残差分布 norm(max(0, P₃ - Q₃)) 采样出正确字「速」，数学上严格无损！",
+                title: "逐位对齐目标分布：前 2 位接受，第 3 位拒绝并重采样",
+                caption: "「腾」和「A5」通过拒绝采样 ✓；第 3 位「加」被拒 ✗，立刻按残差分布 norm(max(0, P₃ - Q₃)) 采样出正确字「速」，数学上严格无损。",
                 tensor: ["accept_mask: [True, True, False]", "bonus/corrected token: '速'"],
                 highlightClass: "tone-violet",
                 activeIds: ["sq-s-check"],
@@ -961,8 +951,8 @@
               },
               {
                 badge: "Step 4/4 · 吐字回滚",
-                title: "1 步吐出 3 个无损 Token，自动裁剪被拒草稿的 KV Cache 槽位",
-                caption: "本次 Forward 净交付「腾」「A5」「速」共 3 个字！保留前 2 个草稿写入的 KV 块，回滚丢弃位置 3 的无效槽位，单步有效生成速度暴涨至 3.0x。",
+                title: "1 步吐出 3 个无损 Token，自动回滚被拒草稿的 KV 槽位",
+                caption: "本步净交付「腾」「A5」「速」3 个字！保留前 2 位已写的 KV 块，丢弃第 3 位无效槽，单步有效生成速度直奔 3.0x。",
                 tensor: ["committed: ['腾', 'A5', '速']", "KV Rollback: 裁剪第 3 草稿槽位"],
                 highlightClass: "tone-emerald",
                 activeIds: ["sq-s-out"],
@@ -981,8 +971,8 @@
             steps: [
               {
                 badge: "Step 1/4 · 激活 MXFP8",
-                title: "激活张量在线切 32 元素微块，提取 E8M0 共享指数压成 FP8",
-                caption: "输入激活 X [M, K] (BF16) 按每 32 个连续元素为 1 组，提取 8-bit 纯指数 Scale_X (E8M0) 并将数值压为 8-bit FP8，访存减半同时保住每个局部微块的动态范围。",
+                title: "激活按每 32 元素切微块，提取 E8M0 指数压成 FP8",
+                caption: "输入激活 X (BF16) 每 32 个元素共享 1 个 8-bit 纯指数 Scale_X，数值压成 8-bit FP8，访存减半同时保住局部微块动态范围。",
                 tensor: ["X_fp8: [M, K] (1B) + Scale_X: [M, K/32] (E8M0)", "对比传统 Per-Tensor: 极大缓解离群值误差"],
                 highlightClass: "tone-amber",
                 activeIds: ["sq-q-act"],
@@ -994,8 +984,8 @@
               },
               {
                 badge: "Step 2/4 · 权重 MXFP4",
-                title: "4-bit 权重 + 块级 Scale 从 HBM 极速流式搬入，带宽砍至 1/4",
-                caption: "离线量化好的权重 W [K, N] 以 4-bit MXFP4 紧凑打包存储在 HBM 中（仅 0.5 byte/参数），Decode 搬运同样参数量只需 BF16 约 1/4 的显存带宽时间！",
+                title: "4-bit 权重 + 块级 Scale 流式搬入，带宽砍至 1/4",
+                caption: "离线量化好的权重 W 以 4-bit MXFP4 存在 HBM 里（仅 0.5 byte/参数），Decode 搬运同样参数只需 BF16 约 1/4 的带宽时间。",
                 tensor: ["W_fp4: [K, N] (0.5B) + Scale_W: [K/32, N] (E8M0)", "源码: quantization/methods/w4a8/w4a8_mxfp4.py"],
                 highlightClass: "tone-violet",
                 activeIds: ["sq-q-wgt"],
@@ -1007,8 +997,8 @@
               },
               {
                 badge: "Step 3/4 · Cube 原生 MX",
-                title: "Ascend A5 Cube 硬件直接消费块级指数缩放，无需先软件反量化",
-                caption: "传统 W4A16 需先在 Vector 核反量化回 FP16 再进矩阵乘；A5 硬件在 Cube 指令内原生同步乘入 Scale_X · Scale_W，FP32 累加器防溢出，直接跑满硬件峰值并支持 MegaMoE 融合。",
+                title: "Ascend A5 Cube 硬件直接消费块级指数，免软件反量化",
+                caption: "传统 W4A16 要先在 Vector 上软件反量化回 FP16；A5 在 Cube 微指令内原生乘入块级指数并用 FP32 累加防溢出，还支持 MegaMoE 融合。",
                 tensor: ["Cube 指令: MMA(X_fp8, W_fp4, E8M0_x, E8M0_w)", "白名单: A5_SUPPORT_MEGA_MOE_QUANT_TYPES"],
                 highlightClass: "tone-blue",
                 activeIds: ["sq-q-cube"],
@@ -1020,8 +1010,8 @@
               },
               {
                 badge: "Step 4/4 · 输出 BF16",
-                title: "FP32 累加结果高精度转回 BF16 输出，兼得 4-bit 速度与近 FP8 精度",
-                caption: "累加完成直接输出 Y [M, N] (BF16) 给下一层 Residual/Norm。在 DeepSeek-V4 等超大 MoE 上（PR #22872），W4A8MXFP 以近乎无损的精度换取巨大的显存与吞吐红利。",
+                title: "FP32 累加结果转回 BF16 输出，兼得 4-bit 速度与近 FP8 精度",
+                caption: "累加完成输出 Y (BF16) 交给下一层。在 DeepSeek-V4 等超大 MoE 上（PR #22872），W4A8MXFP 以极小精度代价换来巨大显存与吞吐收益。",
                 tensor: ["Output Y: [M, N] (BF16)", "KV 叠加: 可再配 C8 / HIF8 / MXFP8 压缩 KV"],
                 highlightClass: "tone-emerald",
                 activeIds: ["sq-q-out"],

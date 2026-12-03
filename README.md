@@ -23,7 +23,7 @@ git clone https://github.com/zyz111222/vllm-ascend-learn.git
 ```
 
 - 入口首页：[在线阅读](https://zyz111222.github.io/vllm-ascend-learn/index.html) · [源码文件 (`index.html`)](index.html)
-- 统一三栏阅读壳：全站 30 篇页面均配备**左侧常驻全站 30 页目录树 + `/` 关键词秒搜 + 右侧本页大纲 + 底部上下篇翻页**，首页首屏附带书籍式全书 30 篇完整目录。
+- 统一三栏阅读壳：全站 30 篇页面均配备**左侧单行清爽 30 页目录树 + `/` 关键词秒搜 + 右侧本页大纲 + 底部上下篇翻页**；6 大核心模块顶部附「30 秒看懂这一章」直觉卡，源码锚点收拢于原生零 JS 折叠抽屉中按需展开。
 - 100% 纯静态 HTML + 内联 SVG + 传统 IIFE JS（零 `type="module"`、零 `fetch()`、零外部字体/CDN），断网双击 `file://` 直接畅读全部交互动图与模拟器。
 
 ---
@@ -32,7 +32,7 @@ git clone https://github.com/zyz111222/vllm-ascend-learn.git
 
 ```text
 .
-├── index.html                           # 全站学习总门户（全书 30 篇总目录 + 6 步 Token 动图 + 四大支柱 + 14 章 Wiki + 3 条路径）
+├── index.html                           # 全站学习总门户（3 条角色起步 + 6 步 Token 动图 + 唯一 30 页学习地图）
 ├── README.md                            # 仓库说明与全景索引
 ├── shared/                              # 公共离线样式、三栏导航壳与交互播放引擎
 │   ├── theme.css                        # 统一轻工程视觉系统与响应式样式

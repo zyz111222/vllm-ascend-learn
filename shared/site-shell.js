@@ -13,11 +13,12 @@
       items: [
         {
           code: "00",
-          title: "全景首页 & 1 Token 穿越全链路",
+          title: "全景首页与学习地图",
+          fullTitle: "全景首页 & 1 Token 穿越全链路",
           path: "index.html",
           kind: "hub",
-          kindLabel: "总览",
-          tags: "首页 全景 目录 1 Token 架构 路线图 学习路径 vllm-ascend"
+          kindLabel: "首页",
+          tags: "首页 全景 目录 1 Token 架构 路线图 学习路径 学习地图 vllm-ascend"
         }
       ]
     },
@@ -28,7 +29,8 @@
       items: [
         {
           code: "1.1",
-          title: "调度、插件、MRv2 与 KV 全局图解",
+          title: "调度、MRv2 与 KV",
+          fullTitle: "调度、插件接入、MRv2 与 KV 全局图解",
           path: "modules/scheduling.html",
           kind: "mod",
           kindLabel: "精讲",
@@ -36,7 +38,8 @@
         },
         {
           code: "1.2",
-          title: "调度器、请求批处理与异步执行",
+          title: "调度批处理与异步执行",
+          fullTitle: "调度器、请求批处理与异步执行",
           path: "wiki/execution.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -44,7 +47,8 @@
         },
         {
           code: "1.3",
-          title: "KV Cache 块表与显存布局",
+          title: "KV Cache 块表与布局",
+          fullTitle: "KV Cache 块表与显存布局",
           path: "wiki/kv-cache-layouts.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -52,7 +56,8 @@
         },
         {
           code: "1.4",
-          title: "PD 分离：Prefill/Decode 跨机传 KV",
+          title: "PD 分离与跨机传 KV",
+          fullTitle: "PD 分离：Prefill/Decode 跨机传 KV",
           path: "wiki/pd-disaggregation.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -61,6 +66,7 @@
         {
           code: "1.5",
           title: "KV 池化与多级缓存",
+          fullTitle: "KV 池化与多级缓存",
           path: "wiki/kv-pooling.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -68,7 +74,8 @@
         },
         {
           code: "1.6",
-          title: "稀疏卸载与冷热页调度",
+          title: "稀疏卸载与冷热页",
+          fullTitle: "稀疏卸载与冷热页调度",
           path: "wiki/sparse-offload.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -83,7 +90,8 @@
       items: [
         {
           code: "2.1",
-          title: "ACLGraph 图模式、编译融合与多流重叠",
+          title: "ACLGraph 与多流重叠",
+          fullTitle: "ACLGraph 图模式、编译融合与多流重叠",
           path: "modules/features-graph-stream.html",
           kind: "mod",
           kindLabel: "精讲",
@@ -91,7 +99,8 @@
         },
         {
           code: "2.2",
-          title: "ACLGraph 录图与重放边界",
+          title: "ACLGraph 录图与重放",
+          fullTitle: "ACLGraph 录图与重放边界",
           path: "wiki/graph-mode.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -100,6 +109,7 @@
         {
           code: "2.3",
           title: "DBO 双微批重叠流水",
+          fullTitle: "DBO 双微批重叠流水",
           path: "wiki/dbo.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -107,7 +117,8 @@
         },
         {
           code: "2.4",
-          title: "6 维并行、EPLB、投机解码与量化",
+          title: "6 维并行、投机与量化",
+          fullTitle: "6 维并行、EPLB、投机解码与量化",
           path: "modules/features-parallel-quant.html",
           kind: "mod",
           kindLabel: "精讲",
@@ -115,7 +126,8 @@
         },
         {
           code: "2.5",
-          title: "上下文并行：TP / SP / PCP / DCP",
+          title: "上下文并行 TP/PCP/DCP",
+          fullTitle: "上下文并行：TP / SP / PCP / DCP",
           path: "wiki/context-parallel.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -123,7 +135,8 @@
         },
         {
           code: "2.6",
-          title: "负载均衡：DPLB 与 EPLB",
+          title: "负载均衡 DPLB / EPLB",
+          fullTitle: "负载均衡：DPLB 与 EPLB",
           path: "wiki/load-balancing.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -131,7 +144,8 @@
         },
         {
           code: "2.7",
-          title: "投机解码：MTP / Eagle / DSpark",
+          title: "投机解码 MTP / Eagle",
+          fullTitle: "投机解码：MTP / Eagle / DSpark",
           path: "wiki/speculation.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -139,7 +153,8 @@
         },
         {
           code: "2.8",
-          title: "量化：W8A8 / MXFP / KV 量化",
+          title: "量化 W8A8 / MXFP",
+          fullTitle: "量化：W8A8 / MXFP / KV 量化",
           path: "wiki/quantization.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -154,7 +169,8 @@
       items: [
         {
           code: "3.1",
-          title: "Attention 全家桶：FIA / MLA / DSA / GDN",
+          title: "Attention 算子全家桶",
+          fullTitle: "Attention 全家桶：FIA / MLA / DSA / GDN",
           path: "modules/operators-attention.html",
           kind: "mod",
           kindLabel: "精讲",
@@ -162,7 +178,8 @@
         },
         {
           code: "3.2",
-          title: "FusedMoE 通算融合：AllGather / MC2 / MegaMoE",
+          title: "FusedMoE 通算融合",
+          fullTitle: "FusedMoE 通算融合：AllGather / MC2 / MegaMoE",
           path: "modules/operators-moe.html",
           kind: "mod",
           kindLabel: "精讲",
@@ -170,7 +187,8 @@
         },
         {
           code: "3.3",
-          title: "EP 专家并行通信与 Profiling",
+          title: "EP 通信与 Profiling",
+          fullTitle: "EP 专家并行通信与 Profiling",
           path: "wiki/ep-communication.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -178,7 +196,8 @@
         },
         {
           code: "3.4",
-          title: "Transformer 模型层分支图谱",
+          title: "Transformer 层分支图谱",
+          fullTitle: "Transformer 模型层分支图谱",
           path: "wiki/model-layers.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -186,15 +205,17 @@
         },
         {
           code: "3.5",
-          title: "三层算子融合栈：Python → Triton → Ascend C",
+          title: "三层算子融合栈",
+          fullTitle: "三层算子融合栈：Python → Triton → Ascend C",
           path: "modules/operators-fusion.html",
           kind: "mod",
           kindLabel: "精讲",
-          tags: "算子融合 Python FX Triton Ascend C CustomOps Kernel 融合栈"
+          tags: "算子融合 Python FX Triton Ascend C CustomOps Kernel 融合栈 UB"
         },
         {
           code: "3.6",
-          title: "Inference-Wiki 14 章总览索引",
+          title: "Wiki 14 章总览索引",
+          fullTitle: "Inference-Wiki 14 章总览索引",
           path: "wiki/index.html",
           kind: "wiki",
           kindLabel: "百科",
@@ -209,7 +230,8 @@
       items: [
         {
           code: "4.0",
-          title: "实战 PR 与架构专题总览",
+          title: "PR 与架构专题总览",
+          fullTitle: "实战 PR 与架构专题总览",
           path: "prs/index.html",
           kind: "hub",
           kindLabel: "总览",
@@ -217,7 +239,8 @@
         },
         {
           code: "#23346",
-          title: "A5 小批 Eager 多流门控 & DSA 开关",
+          title: "A5 小批多流门控",
+          fullTitle: "A5 小批 Eager 多流门控 & DSA 开关",
           path: "prs/pr-23346/index.html",
           kind: "pr",
           kindLabel: "PR",
@@ -225,7 +248,8 @@
         },
         {
           code: "#22872",
-          title: "高并发原生 AllGather + W4A8MXFP Prefill",
+          title: "AllGather + MXFP",
+          fullTitle: "高并发原生 AllGather + W4A8MXFP Prefill",
           path: "prs/pr-22872/index.html",
           kind: "pr",
           kindLabel: "PR",
@@ -233,7 +257,8 @@
         },
         {
           code: "#23855",
-          title: "DeepSeek-V4.1 HiSparse 独立适配",
+          title: "V4.1 HiSparse 适配",
+          fullTitle: "DeepSeek-V4.1 HiSparse 独立适配",
           path: "prs/pr-23855/index.html",
           kind: "pr",
           kindLabel: "PR",
@@ -241,7 +266,8 @@
         },
         {
           code: "#22716",
-          title: "HiSparse 子页 PA_BSND 与 PCP 修复",
+          title: "HiSparse 子页与 PCP",
+          fullTitle: "HiSparse 子页 PA_BSND 与 PCP 修复",
           path: "prs/pr-22716/index.html",
           kind: "pr",
           kindLabel: "PR",
@@ -249,7 +275,8 @@
         },
         {
           code: "#21892",
-          title: "PCP × HiSparse 协同图解设计",
+          title: "PCP × HiSparse 图解",
+          fullTitle: "PCP × HiSparse 协同图解设计",
           path: "prs/pr-21892/index.html",
           kind: "pr",
           kindLabel: "PR",
@@ -257,7 +284,8 @@
         },
         {
           code: "专题 A",
-          title: "HiSparse 架构深度笔记",
+          title: "HiSparse 架构笔记",
+          fullTitle: "HiSparse 架构深度笔记",
           path: "prs/topics/hisparse.html",
           kind: "topic",
           kindLabel: "专题",
@@ -265,7 +293,8 @@
         },
         {
           code: "专题 B",
-          title: "PCP 上下文并行专题",
+          title: "PCP 上下文并行",
+          fullTitle: "PCP 上下文并行专题",
           path: "prs/topics/pcp.html",
           kind: "topic",
           kindLabel: "专题",
@@ -273,7 +302,8 @@
         },
         {
           code: "专题 C",
-          title: "HiSparse × PCP 融合专题",
+          title: "HiSparse × PCP 融合",
+          fullTitle: "HiSparse × PCP 融合专题",
           path: "prs/topics/hisparse-pcp.html",
           kind: "topic",
           kindLabel: "专题",
@@ -440,7 +470,7 @@
       type: "search",
       className: "vs-search-input",
       id: "vsSearchInput",
-      placeholder: "搜索 30 篇章节 (MLA / MoE / 23346...)",
+      placeholder: "搜索 30 篇 (MLA / MoE / 23346)",
       "aria-label": "搜索全站 30 篇目录",
       autocomplete: "off"
     });
@@ -496,7 +526,8 @@
         var a = el("a", {
           className: "vs-item" + (isCur ? " is-current" : ""),
           href: resolveHref(it.path),
-          "data-path": it.path
+          "data-path": it.path,
+          title: it.code + " " + (it.fullTitle || it.title)
         }, [
           el("span", { className: "vs-code", text: it.code }),
           el("span", { className: "vs-label", text: it.title }),
@@ -508,7 +539,7 @@
         }
         var li = el("li", null, [a]);
         ul.appendChild(li);
-        var hay = (it.code + " " + it.title + " " + it.kindLabel + " " + grp.title + " " + it.tags + " " + it.path).toLowerCase();
+        var hay = (it.code + " " + it.title + " " + (it.fullTitle || "") + " " + it.kindLabel + " " + grp.title + " " + it.tags + " " + it.path).toLowerCase();
         var rec = { li: li, a: a, hay: hay, groupDetails: det };
         liList.push(rec);
         itemRecords.push(rec);
@@ -561,12 +592,12 @@
         el("span", { className: "vs-crumb-sep vs-crumb-sep-group", text: "/" }),
         el("span", { className: "vs-crumb-group", text: current.groupShort }),
         el("span", { className: "vs-crumb-sep", text: "/" }),
-        el("span", { className: "vs-crumb-cur", text: current.code + " " + current.title })
+        el("span", { className: "vs-crumb-cur", text: current.code + " " + (current.fullTitle || current.title) })
       );
     } else {
       crumbChildren.push(
         el("span", { className: "vs-crumb-sep", text: "/" }),
-        el("span", { className: "vs-crumb-cur", text: "全站目录与 1 Token 全景" })
+        el("span", { className: "vs-crumb-cur", text: "全景学习地图" })
       );
     }
     var crumb = el("nav", { className: "vs-crumb", "aria-label": "面包屑导航" }, crumbChildren);
@@ -578,7 +609,7 @@
       topbarRight.appendChild(el("a", {
         className: "vs-top-pill is-primary",
         href: "#book-toc",
-        text: "全书 30 篇目录 ↓"
+        text: "全站学习地图 ↓"
       }));
     } else if (pageClass === "vs-page-wiki") {
       var nativeSrcLink = document.querySelector(".page-shell > .topbar .source-link");
@@ -614,7 +645,7 @@
       topbarRight.appendChild(el("a", {
         className: "vs-top-pill",
         href: resolveHref(prevItem.path),
-        title: "上一篇：" + prevItem.code + " " + prevItem.title,
+        title: "上一篇：" + prevItem.code + " " + (prevItem.fullTitle || prevItem.title),
         html: '← <span class="vs-top-pill-text">上一篇</span>'
       }));
     }
@@ -622,7 +653,7 @@
       topbarRight.appendChild(el("a", {
         className: "vs-top-pill",
         href: resolveHref(nextItem.path),
-        title: "下一篇：" + nextItem.code + " " + nextItem.title,
+        title: "下一篇：" + nextItem.code + " " + (nextItem.fullTitle || nextItem.title),
         html: '<span class="vs-top-pill-text">下一篇</span> →'
       }));
     }
@@ -652,7 +683,7 @@
 
     // 6. Auto Right On-This-Page TOC for pages without native right TOC (home & pr)
     if (pageClass === "vs-page-home" || pageClass === "vs-page-pr") {
-      buildAutoRightToc();
+      buildAutoRightToc(pageClass);
     }
 
     // 7. Bottom Prev / Next Book Navigation on ALL 30 pages
@@ -675,20 +706,20 @@
     }
   }
 
-  function buildAutoRightToc() {
+  function buildAutoRightToc(pageClass) {
     var container = document.querySelector("main.portal-shell") || document.querySelector("main.container") || document.querySelector("main");
     if (!container) return;
 
-    var headings = container.querySelectorAll("section[id] > h2, section[id] > .val-sec-head h2, section[id] > .sec-head h2, main h2, h2[id]");
     var seen = {};
     var entries = [];
 
-    // Prefer clean h2 headings across container
-    var allH2 = container.querySelectorAll("h2");
-    for (var i = 0; i < allH2.length; i++) {
-      var h = allH2[i];
+    // Collect h2 headings, plus explicit [data-toc-sub] subheadings (e.g. homepage 4 map pillars)
+    var nodes = container.querySelectorAll("h2, [data-toc-sub]");
+    for (var i = 0; i < nodes.length; i++) {
+      var h = nodes[i];
       if (h.closest(".vs-prevnext")) continue;
-      var sec = h.closest("section[id]");
+      var isSub = h.hasAttribute("data-toc-sub");
+      var sec = h.closest("section[id], div[id]");
       var id = h.id || (sec && sec.id) || "";
       if (!id) {
         id = "vs-sec-" + (i + 1);
@@ -696,16 +727,10 @@
       }
       if (seen[id]) continue;
       seen[id] = true;
-      var label = (h.textContent || "").replace(/\s+/g, " ").trim();
+      var label = (h.getAttribute("data-toc-label") || h.textContent || "").replace(/\s+/g, " ").trim();
       if (!label) continue;
-      if (label.length > 34) label = label.slice(0, 33) + "…";
-      entries.push({ id: id, label: label, target: document.getElementById(id) || h });
-    }
-
-    // Also include top hero section if present on home
-    var hero = container.querySelector("#token-journey");
-    if (hero && !seen["token-journey"]) {
-      entries.unshift({ id: "token-journey", label: "1 Token 穿越全链路", target: hero });
+      if (label.length > 28) label = label.slice(0, 27) + "…";
+      entries.push({ id: id, label: label, isSub: isSub, target: document.getElementById(id) || h });
     }
 
     if (entries.length < 2) return;
@@ -722,6 +747,7 @@
     for (var ei = 0; ei < entries.length; ei++) {
       var link = el("a", {
         href: "#" + entries[ei].id,
+        className: entries[ei].isSub ? "is-sub" : "",
         text: entries[ei].label
       });
       tocList.appendChild(el("li", null, [link]));
@@ -775,7 +801,7 @@
         href: resolveHref(prevItem.path)
       }, [
         el("span", { className: "vs-pn-dir", text: "← 上一篇" }),
-        el("span", { className: "vs-pn-title", text: prevItem.code + " " + prevItem.title }),
+        el("span", { className: "vs-pn-title", text: prevItem.code + " " + (prevItem.fullTitle || prevItem.title) }),
         el("span", { className: "vs-pn-group", text: prevItem.groupTitle })
       ]));
     } else {
@@ -788,7 +814,7 @@
         href: resolveHref(nextItem.path)
       }, [
         el("span", { className: "vs-pn-dir", text: "下一篇 →" }),
-        el("span", { className: "vs-pn-title", text: nextItem.code + " " + nextItem.title }),
+        el("span", { className: "vs-pn-title", text: nextItem.code + " " + (nextItem.fullTitle || nextItem.title) }),
         el("span", { className: "vs-pn-group", text: nextItem.groupTitle })
       ]));
     } else {

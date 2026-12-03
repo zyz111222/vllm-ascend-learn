@@ -9,7 +9,7 @@
 </head>
 <body class="vs-has-shell vs-page-module">
 <div class="val-shell">
-    <!-- Left Sticky TOC -->
+    <!-- On-This-Page TOC (positioned right by site-shell.css) -->
     <aside class="val-toc" aria-label="本章目录">
       <div class="val-toc-title">本模块导航</div>
       <ul>
@@ -21,37 +21,27 @@
       <div class="val-toc-sep"></div>
       <div class="val-toc-foot">
         源码对齐 <code>origin/main</code> (<code>5f81808e1</code>)<br />
-        含 2 个可交互通算动画
+        含 2 套可交互通算动画
       </div>
     </aside>
 
     <!-- Main Column -->
     <main class="val-main">
-      <!-- Hero -->
+      <!-- Hero + 30s Intuition -->
       <section class="val-hero">
         <span class="val-kicker">Module 3B · FusedMoE Comm-Compute Fusion (AllGather / AllToAll / MC2 / MegaMoE)</span>
         <h1>FusedMoE 通算融合全景：从跨卡路由风暴到片上通算合一</h1>
         <p class="val-hero-lead">
-          大参数 MoE 模型每次只唤醒极少数专家，真正的性能杀手早已不是矩阵乘算力，而是 Token 在几十张 NPU 间来回搬运的 Dispatch / Combine 通信风暴。
-          vLLM-Ascend 通过 4 大通算实现、<code>enable_fused_mc2</code> 四档演进与 5 种共享专家并行策略，把通信延迟死死藏进计算流水里。
+          大参数 MoE 每次只唤醒极少数专家，真正卡住性能的早已不是算力，而是跨卡 Dispatch / Combine 通信风暴。vLLM-Ascend 用四大通算实现与四档融合开关，把通信延迟藏进计算流水里。
         </p>
-        <div class="val-stat-grid">
-          <div class="val-stat">
-            <div class="val-stat-val">4 大通算模式</div>
-            <div class="val-stat-lbl">AllGather / AllToAll / MC2 / FusedMC2</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">512 / 16384</div>
-            <div class="val-stat-lbl">MC2·DFC 与 MegaMoE 单卡 Token 上限</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">enable_fused_mc2</div>
-            <div class="val-stat-lbl">0 关 · 1 DFC · 2 MegaMoE · 3 +共享融合</div>
-          </div>
-          <div class="val-stat">
-            <div class="val-stat-val">25 .py + 5 模式</div>
-            <div class="val-stat-lbl">fused_moe/ 模块化骨架 + 共享专家并行</div>
-          </div>
+
+        <div class="val-tldr">
+          <div class="val-tldr-head">30 秒看懂这一章</div>
+          <ul class="val-tldr-list">
+            <li><strong>省了算力，贵在「快递费」：</strong>256 位专家散落在多张 NPU 上，每个 Token 只挑 Top-8 干活；每层都要跨卡发件（Dispatch）再收件（Combine），通信藏不住，Cube 单元只能原地空转。</li>
+            <li><strong>没有永远最快的通信，全看单卡 Token 数：</strong>小批量低时延靠 MC2（≤ 512 tok/rank）把通信焊进硬件核；超限切 AllToAll 精准点对点；超大批量反倒回切规整大包 AllGather 更快；A5 上 MegaMoE 把上限推到 16,384 并把共享专家并进 1 颗巨核。</li>
+            <li><strong>共享专家重叠有死锁与气泡两条红线：</strong>处于 <code>FINE_GRAINED_TENSOR_PARALLEL</code> 时跨 DP 轴通信不可切辅助流，否则会 HCCL 死锁；A5 小批纯 Eager 下切流气泡反超收益，靠 PR #23346 动态门控回退单流。</li>
+          </ul>
         </div>
       </section>
 
@@ -62,30 +52,28 @@
         <div class="val-sec-head">
           <span class="val-sec-num">01</span>
           <h2>为什么 MoE 的瓶颈不在算力而在跨卡路由</h2>
-          <span class="val-sec-tag">稀疏激活 · 通信风暴 · 自动选路</span>
+          <span class="val-sec-tag">稀疏激活 · 通信风暴 · 动态选路</span>
         </div>
 
         <div class="val-fp-banner tone-rose">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">物理痛点</span>
           <div>
-            <strong>256 位专家分坐 32 张 NPU，每个 Token 只挑其中 8 位干活，算力很省、快递费却爆表！</strong>
-            每过一层 MoE 都要先按路由把 Token 跨卡寄给对应专家（Dispatch），算完再寄回原卡加权合并（Combine）；只要通信没藏住，昂贵的 Cube 单元就只能原地干等。
+            <strong>256 位专家分坐 32 张 NPU，每个 Token 只挑其中 8 位干活——算力省了九成，快递费却爆表。</strong>
+            每过一层 MoE，都要按路由把 Token 跨卡寄给对应专家，算完再寄回原卡加权合并；通信只要露在外面，昂贵的 Cube 单元就只能干等。
           </div>
         </div>
 
         <div class="val-grid-2">
           <div class="val-card accent-rose">
-            <h3><span class="val-chip rose">通信风暴</span> 稀疏激活 = 碎片化计算 + 双趟跨卡</h3>
+            <h3>稀疏激活 = 碎片计算 + 双趟跨卡</h3>
             <p>
-              每个 Token 只激活 Top-K（如 8/256）个专家，原本整块矩阵被切碎成几十段微小 GroupedMatmul。
-              若热点专家扎堆在少数 NPU 上，负载倾斜会让其余所有卡卡在 Combine 同步点空转。
+              原本规整的大矩阵乘，被稀疏路由切碎成几十段微小 GroupedMatmul。一旦热点专家扎堆在少数卡上，负载倾斜就会拖慢所有卡在 Combine 同步点一起空等。
             </p>
           </div>
           <div class="val-card accent-blue">
-            <h3><span class="val-chip blue">动态选路</span> select_moe_comm_method 实时切道</h3>
+            <h3>动态选路：每步按批量自动切道</h3>
             <p>
-              同一个服务里，Prefill 一批可能涌进上万 Token，Decode 却只有几十个 Token，根本没有「一招吃遍全场」的固定通信。
-              <code>select_moe_comm_method()</code> 在每步前向综合单卡 Token 数、EP 规模、芯片代际与量化类型，自动挑选最佳 <code>MoECommType</code>。
+              同一个服务里，Prefill 一批可能涌进上万 Token，Decode 却只有几十个，根本没有一招通吃的通信方案。路由选择函数 <code>select_moe_comm_method()</code> 每步结合单卡 Token 数、EP 规模、芯片代际和量化类型，实时切换最佳通道。
             </p>
           </div>
         </div>
@@ -103,32 +91,32 @@
             </thead>
             <tbody>
               <tr>
-                <td><span class="val-chip amber">ALLGATHER (0)</span></td>
-                <td>全卡聚合 Hidden，各卡本地筛选并算自己持有的专家，再 ReduceScatter</td>
-                <td>无硬上限（超大批量或兜底路径）</td>
-                <td>A2 / A3 / A5 全支持；未开 EP 或单机低 EP 必选</td>
+                <td><strong>ALLGATHER (0)</strong></td>
+                <td>全卡聚合 Hidden，各卡本地筛出归属专家算 GMM，再 ReduceScatter 回传</td>
+                <td>无硬上限（超大批量与兜底）</td>
+                <td>A2 / A3 / A5 全支持；未开 EP 或低 EP 必选</td>
                 <td>超大 Prefill、高并发原生精度、低 EP 规模</td>
               </tr>
               <tr>
-                <td><span class="val-chip blue">ALLTOALL (2)</span></td>
+                <td><strong>ALLTOALL (2)</strong></td>
                 <td>Token Permute 后点对点 <code>AllToAllV</code> 精准分发与回传</td>
-                <td><code>&gt; 512</code> tok/rank 时接棒 MC2</td>
-                <td>A2 / A3 / A5 全支持；适合大 EP 跨卡扩展</td>
-                <td>中大批量 Prefill 与大 Batch 吞吐型 Decode</td>
+                <td><code>&gt; 512</code> tok/rank 接棒 MC2</td>
+                <td>A2 / A3 / A5 全支持；大 EP 跨卡扩展主力</td>
+                <td>中大批量 Prefill 与高吞吐 Decode</td>
               </tr>
               <tr>
-                <td><span class="val-chip emerald">MC2 (1)</span></td>
+                <td><strong>MC2 (1)</strong></td>
                 <td>硬件通算融合：<code>moe_distribute_dispatch</code> + GMM + <code>combine</code></td>
-                <td><code>≤ 512</code> tok/rank<br />(<code>_MC2_TOKENS_PER_RANK_LIMIT</code>)</td>
+                <td><code>≤ 512</code> tok/rank</td>
                 <td>A2 / A3 / A5 超节点高速互联</td>
                 <td>低时延 Decode、小中并发稳态 TPOT</td>
               </tr>
               <tr>
-                <td><span class="val-chip violet">FUSED_MC2 (3)</span></td>
+                <td><strong>FUSED_MC2 (3)</strong></td>
                 <td>超级通算合一核：DFC (<code>=1</code>) 或 MegaMoE (<code>=2/3</code>)</td>
-                <td>DFC <code>≤ 512</code> / MegaMoE <code>≤ 16384</code><br />(<code>_MEGA_MOE_TOKENS_PER_RANK_LIMIT</code>)</td>
-                <td>DFC: A2·A3·A5 &amp; <code>EP≤32</code>；MegaMoE: A5 对称内存 + MXFP</td>
-                <td>A5 全吞吐低空泡、路由+共享单核终极融合</td>
+                <td>DFC <code>≤ 512</code> / MegaMoE <code>≤ 16384</code></td>
+                <td>DFC: A2·A3·A5 且 <code>EP≤32</code>；MegaMoE: A5 对称内存 + MXFP</td>
+                <td>A5 全吞吐低空泡、路由与共享单核融合</td>
               </tr>
             </tbody>
           </table>
@@ -141,14 +129,15 @@
       <section class="val-section" id="sec-comm-modes">
         <div class="val-sec-head">
           <span class="val-sec-num">02</span>
-          <h2>四大通算模式对比与 enable_fused_mc2 四档演进</h2>
+          <h2>四大通算模式与 enable_fused_mc2 四档演进</h2>
           <span class="val-sec-tag">AllGather · AllToAll · MC2 · MegaMoE</span>
         </div>
 
         <div class="val-fp-banner">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">形象类比</span>
           <div>
-            <strong>AllGather 是把全班作业复印给大家各自批改，AllToAll 是先分拣再点对点邮寄；MC2 让快递车边跑边算，而 MegaMoE 直接把发件、算专家、算共享专家、收件全焊成 1 颗巨核！</strong>
+            <strong>AllGather 是把全班作业复印给大家各自批改，AllToAll 是先分拣再点对点邮寄。</strong>
+            MC2 让快递车边跑边算，而 MegaMoE 干脆把发件、算路由专家、算共享专家、收件全焊进同一颗巨核里。
           </div>
         </div>
 
@@ -156,7 +145,7 @@
         <div class="val-stage" id="stage-moe-comm">
           <div class="val-stage-head">
             <div class="val-stage-title">
-              <span>交互动图 1 · 四大 FusedMoE 通算模式实时对照器（4×NPU 路由流动 &amp; 共享专家协同）</span>
+              <span>交互动图 1 · 四大 FusedMoE 通算模式同台对照器（4×NPU 路由流动 &amp; 共享专家协同）</span>
               <span class="val-stage-pill">4 模式一键切换</span>
             </div>
             <div class="val-legend">
@@ -362,14 +351,14 @@
                   <text x="592" y="80" text-anchor="middle" font-size="12.5" font-weight="750" fill="#065f46">GroupedMatmul + SwiGLU</text>
                   <text x="592" y="100" text-anchor="middle" font-size="10" font-family="monospace" fill="#047857">grouped_matmul_swiglu_v2</text>
                   <text x="592" y="124" text-anchor="middle" font-size="10" fill="#334155">收到即算，Cube 高效流水</text>
-                  <text x="592" y="144" text-anchor="middle" font-size="10" fill="#047857">enable_fused_mc2=1 进一步合为</text>
+                  <text x="592" y="144" text-anchor="middle" font-size="10" fill="#047857">enable_fused_mc2=1 可合为</text>
                   <text x="592" y="162" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#6d28d9">dispatch_ffn_combine (EP≤32)</text>
                 </g>
 
                 <g id="mc2-shared" class="val-svg-node">
                   <rect x="330" y="196" width="356" height="58" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.6" />
                   <text x="508" y="220" text-anchor="middle" font-size="12" font-weight="750" fill="#92400e">SharedExpert 独立执行 / 多流掩盖（PR #23346 动态门控）</text>
-                  <text x="508" y="240" text-anchor="middle" font-size="10" fill="#475569">小批量纯 Eager 下塞进通信间隙；Combine 阶段直接收口合并</text>
+                  <text x="508" y="240" text-anchor="middle" font-size="10" fill="#475569">小批量纯 Eager 自动回退单流；Combine 阶段收口合并</text>
                 </g>
 
                 <g id="mc2-comb" class="val-svg-node">
@@ -396,7 +385,7 @@
 
               <!-- ===== GROUP 4: MegaMoE (enable_fused_mc2=3) ===== -->
               <g id="moe-grp-mega" style="display:none">
-                <text x="20" y="24" font-size="12" font-weight="750" fill="#6d28d9">模式 4 · MegaMoE (enable_fused_mc2=3)：A5 对称内存 + 路由/共享专家全并入 1 颗超级大融合核（≤16384 tok/rank）</text>
+                <text x="20" y="24" font-size="12" font-weight="750" fill="#6d28d9">模式 4 · MegaMoE (enable_fused_mc2=3)：A5 对称内存 + 路由/共享专家全并入 1 颗超级融合核（≤16384 tok/rank）</text>
 
                 <g id="mega-in" class="val-svg-node">
                   <rect x="24" y="54" width="174" height="196" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.8" />
@@ -404,7 +393,7 @@
                   <text x="111" y="102" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#1d4ed8">MainOwnedMegaMoEBuffer</text>
                   <rect x="40" y="116" width="142" height="44" rx="7" fill="#dbeafe" stroke="#93c5fd" />
                   <text x="111" y="135" text-anchor="middle" font-size="10.5" font-weight="750" fill="#1e40af">≤ 16,384 tok/rank</text>
-                  <text x="111" y="151" text-anchor="middle" font-size="9.5" fill="#1d4ed8">上限比 MC2 翻 32 倍!</text>
+                  <text x="111" y="151" text-anchor="middle" font-size="9.5" fill="#1d4ed8">上限比 MC2 翻 32 倍</text>
                   <text x="111" y="184" text-anchor="middle" font-size="10" fill="#334155">跨层复用零重复分配</text>
                   <text x="111" y="204" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#6d28d9">W4A4 / W4A8 / W8A8 MXFP</text>
                   <text x="111" y="228" text-anchor="middle" font-size="9.5" fill="#64748b">try_share_mega_moe_buffer</text>
@@ -434,7 +423,7 @@
                   <!-- Shared Expert fused right inside the mega kernel -->
                   <rect x="266" y="190" width="464" height="54" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1.6" />
                   <text x="498" y="213" text-anchor="middle" font-size="11.5" font-weight="800" fill="#92400e">★ 核内并入 SharedExpert（enable_fused_mc2=3 专属）</text>
-                  <text x="498" y="233" text-anchor="middle" font-size="10" fill="#78350f">共享专家与路由通信在核内完全重叠，省掉额外多流 Event 同步与反复读写 Hidden！</text>
+                  <text x="498" y="233" text-anchor="middle" font-size="10" fill="#78350f">共享专家与路由通信在核内无缝重叠，省掉多流 Event 同步与反复读写</text>
                 </g>
 
                 <g id="mega-out" class="val-svg-node">
@@ -451,7 +440,7 @@
                 <path id="mega-e4" class="val-svg-edge" d="M 750 150 L 792 150" fill="none" stroke="#047857" stroke-width="2.6" marker-end="url(#moe1-arr-emerald)" />
 
                 <rect x="24" y="280" width="932" height="34" rx="8" fill="#f1f5f9" stroke="#cbd5e1" />
-                <text x="40" y="301" font-size="11" font-weight="750" fill="#334155">模式画像：1 颗巨型融合核吞下 Dispatch + GMM + SharedExpert + Combine · A5 对称内存 + MXFP · 上限高达 16384 tok/rank</text>
+                <text x="40" y="301" font-size="11" font-weight="750" fill="#334155">模式画像：1 颗巨型融合核吞下 Dispatch + GMM + SharedExpert + Combine · A5 对称内存 + MXFP · 上限 16384 tok/rank</text>
               </g>
             </svg>
           </div>
@@ -471,41 +460,40 @@
             </thead>
             <tbody>
               <tr>
-                <td><span class="val-chip">0 · 关闭</span></td>
+                <td><strong>0 · 关闭</strong></td>
                 <td>标准 <code>AllGather / AllToAll / MC2</code></td>
                 <td>A2 / A3 / A5 全支持</td>
                 <td>MC2 <code>≤ 512</code>，其余不限</td>
                 <td>独立前向（或走辅助流异步重叠）</td>
               </tr>
               <tr>
-                <td><span class="val-chip blue">1 · DFC 融合</span></td>
+                <td><strong>1 · DFC 融合</strong></td>
                 <td><code>csrc/mc2/dispatch_ffn_combine*</code><br />(BF16 / W4A8)</td>
                 <td>A2 / A3 / A5 且 <code>EP ≤ 32</code></td>
-                <td><code>≤ 512</code> tok/rank<br />(<code>_DISPATCH_FFN_COMBINE_TOKENS_PER_RANK_LIMIT</code>)</td>
+                <td><code>≤ 512</code> tok/rank</td>
                 <td>独立前向，路由专家内部通算合一</td>
               </tr>
               <tr>
-                <td><span class="val-chip emerald">2 · MegaMoE</span></td>
+                <td><strong>2 · MegaMoE</strong></td>
                 <td>A5 <code>cann_ops_transformer</code> MegaMoE</td>
-                <td>仅 A5 对称内存 + <code>{W4A4MXFP, W4A8MXFP, W8A8MXFP}</code></td>
-                <td><code>≤ 16384</code> tok/rank<br />(<code>_MEGA_MOE_TOKENS_PER_RANK_LIMIT</code>)</td>
+                <td>仅 A5 对称内存 + MXFP 量化族</td>
+                <td><code>≤ 16384</code> tok/rank</td>
                 <td>路由进 MegaMoE，共享专家独立前向</td>
               </tr>
               <tr>
-                <td><span class="val-chip violet">3 · MegaMoE+共享</span></td>
+                <td><strong>3 · MegaMoE+共享</strong></td>
                 <td>A5 MegaMoE + <code>megamoe_shared_expert_fusion=True</code></td>
                 <td>仅 A5 对称内存 + MXFP 量化族</td>
                 <td><code>≤ 16384</code> tok/rank</td>
-                <td><strong>共享专家直接并入同一大融合核</strong></td>
+                <td><strong>共享专家直接并入同一融合核</strong></td>
               </tr>
             </tbody>
           </table>
         </div>
 
         <div class="val-callout">
-          <strong>反直觉性能拐点（别迷信「MC2 / AllToAll 永远更快」）：</strong>
-          当请求并发拉高或进入超大 Prefill，AllToAll/MC2 的变长重排与碎片通信反而反噬有效带宽。
-          如 <strong>PR #22872</strong> 实证，高并发大批量下回切原生 dtype <code>AllGather</code> + 本地预路由 TopK 与 MXFP 对齐，吞吐反而显著反超盲目使用 AllToAll！
+          <strong>反直觉性能拐点：别迷信 MC2 / AllToAll 永远更快。</strong>
+          当请求并发拉高或进入超大 Prefill，AllToAll 的变长重排与碎片通信反而拉低有效带宽。<strong>PR #22872</strong> 实证，大批量下回切原生 dtype AllGather 配合本地预路由 TopK 与 MXFP 对齐，端到端吞吐反超盲目使用 AllToAll。
         </div>
       </section>
 
@@ -516,37 +504,34 @@
         <div class="val-sec-head">
           <span class="val-sec-num">03</span>
           <h2>路由分发骨架与 SharedExperts 协同</h2>
-          <span class="val-sec-tag">router/ · token_dispatcher · 5 种共享并行</span>
+          <span class="val-sec-tag">四块独立积木 · 5 种共享并行</span>
         </div>
 
         <div class="val-fp-banner tone-violet">
-          <span class="val-fp-label">一句话说人话</span>
+          <span class="val-fp-label">架构拆解</span>
           <div>
-            <strong>vLLM-Ascend 把整个 FusedMoE 拆成「点将台 → 快递网 → 计算厂 → 共享旁路」四块独立积木。</strong>
-            Router 只管挑专家，Dispatcher 与 CommImpl 只管搬运，GroupedMatmul 只管猛算，而 SharedExperts 按 5 种并行形态自由挂载——任何一环升级都互不牵连。
+            <strong>整条 FusedMoE 被拆成「点将台 → 快递网 → 计算厂 → 共享旁路」四块独立积木。</strong>
+            Router 只管挑专家，Dispatcher 与 CommImpl 只管搬运，GroupedMatmul 只管猛算，SharedExperts 按 5 种并行形态自由挂载——升级任何一环都互不牵连。
           </div>
         </div>
 
         <div class="val-grid-3">
           <div class="val-card accent-amber">
-            <h3><span class="val-chip amber">点将台</span> router/ 工厂与硬件 TopK</h3>
+            <h3>点将台：路由工厂与硬件 TopK</h3>
             <p>
-              <code>router_factory.py</code>（<code>create_ascend_fused_moe_router</code>）统一创建标准 <code>AscendFusedTopKRouter</code> 或 DeepSeek 分组 <code>AscendGroupedTopKRouter</code>。
-              配合 <code>check_npu_moe_gating_top_k</code> 自动探测片上融合 TopK 算子，避免 Python 散装排序拖慢主链路。
+              路由工厂统一创建标准 TopK 或 DeepSeek 分组 TopK 路由器。它会自动探测片上融合 TopK 算子，避免 Python 散装排序拖慢主链路。
             </p>
           </div>
           <div class="val-card accent-blue">
-            <h3><span class="val-chip blue">快递与算厂</span> Dispatcher + CommImpl + GMM</h3>
+            <h3>快递与算厂：重排、通信、计算解耦</h3>
             <p>
-              <code>token_dispatcher.py</code> 与 <code>moe_comm_method.py</code> 将重排逻辑与 4 种通信实现解耦，经 <code>setup_moe_comm_method</code> 统一装配。
-              计算统一交给 <code>AscendMoERunner</code>（<code>fused_moe.py</code>）与 <code>csrc/gmm/</code> 融合 GroupedMatmul+SwiGLU+Quant。
+              Token 重排分发器与 4 种通信实现完全解耦，由统一入口装配。矩阵计算全部收敛到 <code>AscendMoERunner</code> 与自研 GroupedMatmul + SwiGLU + Quant 融合核。
             </p>
           </div>
           <div class="val-card accent-emerald">
-            <h3><span class="val-chip emerald">共享旁路</span> 5 种 SharedExpertParallelMode</h3>
+            <h3>共享旁路：5 种并行模式与对称复用</h3>
             <p>
-              <code>AscendSharedExperts</code>（<code>shared_experts.py</code>）按场景切分 <code>TENSOR_PARALLEL</code>、<code>SHARED_EXPERT_DATA_PARALLEL_ONLY</code>、<code>SEQUENCE_PARALLEL_ONLY</code>、<code>SEQUENCE_PARALLEL_SEDP</code> 与 <code>FINE_GRAINED_TENSOR_PARALLEL</code> 五条路径。
-              A5 下还可借 <code>mega_moe_context.py</code> 跨层共享对称内存（含 DSpark 投机缓冲）。
+              共享专家支持 TP、SEDP、SP、SP+SEDP 与 Fine-Grained TP 五条并行路径。在 A5 平台上，还能借 MegaMoE 上下文跨层共享对称内存（含 DSpark 投机缓冲）。
             </p>
           </div>
         </div>
@@ -626,9 +611,9 @@
               <!-- Row 2: SharedExpert Parallel Branch + Convergence -->
               <g id="mf-shared" class="val-svg-node">
                 <rect x="242" y="196" width="388" height="92" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
-                <text x="436" y="220" text-anchor="middle" font-size="12.5" font-weight="750" fill="#92400e">SharedExpert 旁路（AscendSharedExperts · 5 种并行模式）</text>
-                <text x="436" y="241" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#b45309">x [T, H] → Gate/Up + SwiGLU → Down → shared_out [T, H]</text>
-                <text x="436" y="262" text-anchor="middle" font-size="10" fill="#475569">异步多流重叠（小批 Eager 经 #23346 回退单流）或 fused_mc2=3 并核</text>
+                <text x="436" y="220" text-anchor="middle" font-size="12" font-weight="750" fill="#92400e">SharedExpert 旁路（AscendSharedExperts · 5 种并行模式）</text>
+                <text x="436" y="241" text-anchor="middle" font-size="10" font-family="monospace" fill="#b45309">x [T, H] → Gate/Up + SwiGLU → Down → [T, H]</text>
+                <text x="436" y="261" text-anchor="middle" font-size="10" fill="#475569">异步流重叠（小批 Eager 按 #23346 回退单流）或 fused_mc2=3 并核</text>
                 <text x="436" y="279" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#be123c">安全红线：FINE_GRAINED_TENSOR_PARALLEL 禁止异步流重叠</text>
               </g>
 
@@ -658,9 +643,8 @@
         </div>
 
         <div class="val-callout">
-          <strong>工程死锁红线（FINE_GRAINED_TENSOR_PARALLEL 的 DP 轴安全约束）：</strong>
-          当共享专家处于 <code>FINE_GRAINED_TENSOR_PARALLEL</code> 模式时，其前向内部会在 DP 通信组上发起集合通信。
-          若强行将其放进辅助流与路由专家异步重叠，不同卡上的集合通信入队次序可能交叉导致 HCCL 永久死锁——多流重叠必须仅对无跨轴通信冲突的路径开启，并在 A5 小批纯 Eager 下按 <strong>PR #23346</strong> 门控回退单流！
+          <strong>工程死锁红线（FINE_GRAINED_TENSOR_PARALLEL 的 DP 轴约束）：</strong>
+          共享专家处于 <code>FINE_GRAINED_TENSOR_PARALLEL</code> 时，内部会在 DP 组上发起集合通信。若强行放进辅助流与路由专家异步重叠，各卡集合通信入队次序交叉就会导致 HCCL 死锁；因此必须禁掉该路径的异步重叠，并在 A5 小批纯 Eager 下按 <strong>PR #23346</strong> 门控回退单流。
         </div>
       </section>
 
@@ -670,44 +654,45 @@
       <section class="val-section" id="sec-moe-practice">
         <div class="val-sec-head">
           <span class="val-sec-num">04</span>
-          <h2>实战案例联动与 origin/main 源码锚点</h2>
-          <span class="val-sec-tag">PR #22872 · PR #23346 · 实证定位</span>
+          <h2>实战案例联动与源码实证</h2>
+          <span class="val-sec-tag">PR #22872 · PR #23346 · 折叠锚点</span>
         </div>
 
         <div class="val-grid-2">
           <div class="val-card accent-violet">
-            <h3><span class="val-chip violet">PR #22872</span> 高并发 / 大 Prefill 反直觉提速</h3>
+            <h3>PR #22872 · 高并发与大 Prefill 反直觉提速</h3>
             <p>
-              高并发或超大 Prefill 时，强行上 MC2/AllToAll 会因跨卡重排和碎片包拉低有效带宽。
-              该 PR 改用原生 dtype <code>AllGather</code> 搭配本地预路由 TopK 与 MXFP 对齐，规避通信反噬，实测端到端吞吐大幅抬升。
+              高并发或大 Prefill 场景下，强行用 MC2 / AllToAll 会因跨卡重排与碎片包拖慢带宽。改用原生 dtype AllGather 搭配本地预路由 TopK 与 MXFP 对齐，规避通信反噬，实测端到端吞吐大幅提升。
             </p>
           </div>
           <div class="val-card accent-emerald">
-            <h3><span class="val-chip emerald">PR #23346</span> A5 小批量纯 Eager 多流动态门控</h3>
+            <h3>PR #23346 · A5 小批量纯 Eager 多流门控</h3>
             <p>
-              A5 小批量纯 Eager（跨 DP ≤ 512 tokens，如 DeepSeek-V4.1 replay 尾段）把共享专家切至辅助流时，Host 切流与 Event 同步反而引发严重 Device Idle 气泡。
-              该 PR 引入 8 级 DP-safe 动态门控在阈值以下自动回退单流执行，实测稳态 QPS <strong>+4.47%</strong>、Device Idle <strong>-28.2%</strong>。
+              A5 小批量纯 Eager（跨 DP ≤ 512 tokens）把共享专家切去辅助流时，切流与 Event 同步反而造出严重 Device Idle 气泡。引入 8 级 DP-safe 动态门控回退单流后，稳态 QPS <strong>+4.47%</strong>，Device Idle <strong>-28.2%</strong>。
             </p>
           </div>
         </div>
 
-        <div class="val-anchors">
-          <div class="val-anchors-head">
-            <span class="val-anchors-title">origin/main 源码实证锚点</span>
-            <span class="val-anchors-commit">commit 5f81808e1</span>
+        <details class="val-source-drawer">
+          <summary>
+            <span class="val-source-tag">源码锚点</span>
+            <span>origin/main (5f81808e1) · MoECommType / fused_moe(25 .py) / MegaMoE / csrc/mc2 &amp; gmm（9 处）</span>
+            <span class="val-source-hint">点击展开</span>
+          </summary>
+          <div class="val-source-body">
+            <ul class="val-anchor-list">
+              <li><span class="val-path">vllm_ascend/ascend_forward_context.py</span> <span class="val-sym">MoECommType / select_moe_comm_method</span> <span class="val-anchor-desc">定义 <code>ALLGATHER=0 / MC2=1 / ALLTOALL=2 / FUSED_MC2=3</code> 与单卡 Token 阈值常量 <code>_MC2_TOKENS_PER_RANK_LIMIT=512</code> / <code>_DISPATCH_FFN_COMBINE_TOKENS_PER_RANK_LIMIT=512</code> / <code>_MEGA_MOE_TOKENS_PER_RANK_LIMIT=16384</code></span></li>
+              <li><span class="val-path">vllm_ascend/ascend_config.py</span> <span class="val-sym">enable_fused_mc2 / megamoe_shared_expert_fusion</span> <span class="val-anchor-desc">0/1/2/3 四档通算融合开关及 <code>A5_SUPPORT_MEGA_MOE_QUANT_TYPES = {W4A4MXFP, W4A8MXFP, W8A8MXFP}</code></span></li>
+              <li><span class="val-path">vllm_ascend/ops/fused_moe/router/</span> <span class="val-sym">create_ascend_fused_moe_router / AscendFusedTopKRouter / AscendGroupedTopKRouter</span> <span class="val-anchor-desc">路由工厂与 <code>check_npu_moe_gating_top_k</code> 硬件融合 TopK 探测</span></li>
+              <li><span class="val-path">vllm_ascend/ops/fused_moe/token_dispatcher.py</span> <span class="val-sym">MoETokenDispatcher / TokenDispatcherWithAllGather / All2AllV / MC2</span> <span class="val-anchor-desc">Token Permute / Unpermute 与多路径分发器实现</span></li>
+              <li><span class="val-path">vllm_ascend/ops/fused_moe/moe_comm_method.py</span> <span class="val-sym">MoECommMethod / AllGatherCommImpl / AlltoAllCommImpl / MC2CommImpl / FusedMC2CommImpl</span> <span class="val-anchor-desc">四大通信后端封装及 <code>get_moe_comm_method / setup_moe_comm_method</code></span></li>
+              <li><span class="val-path">vllm_ascend/ops/fused_moe/ (共 25 .py)</span> <span class="val-sym">AscendMoERunner / prepare_finalize.py / moe_mlp.py / routed_experts.py / gate_linear.py</span> <span class="val-anchor-desc">FusedMoE 执行主骨架、门控投影与路由专家 MLP</span></li>
+              <li><span class="val-path">vllm_ascend/ops/fused_moe/mega_moe_context.py</span> <span class="val-sym">MainOwnedMegaMoEBuffer / ExpertLayout / try_share_mega_moe_buffer</span> <span class="val-anchor-desc">A5 对称内存复用上下文及 <code>try_share_dspark_mega_moe_buffer()</code> 投机共享</span></li>
+              <li><span class="val-path">vllm_ascend/ops/fused_moe/shared_experts.py</span> <span class="val-sym">AscendSharedExperts / SharedExpertParallelMode / SharedExpertMLPPath</span> <span class="val-anchor-desc">5 种共享专家并行模式（含 <code>FINE_GRAINED_TENSOR_PARALLEL</code>）与执行路径</span></li>
+              <li><span class="val-path">csrc/mc2/ &amp; csrc/gmm/</span> <span class="val-sym">dispatch_ffn_combine (_bf16 / _w4_a8) · grouped_matmul_swiglu_quant (_v2 / _weight_nz_tensor_list)</span> <span class="val-anchor-desc">昇腾自研 Ascend C 通算融合与 GroupedMatmul+SwiGLU+Quant 内核族</span></li>
+            </ul>
           </div>
-          <ul class="val-anchor-list">
-            <li><span class="val-path">vllm_ascend/ascend_forward_context.py</span> <span class="val-sym">MoECommType / select_moe_comm_method</span> <span class="val-anchor-desc">定义 <code>ALLGATHER=0 / MC2=1 / ALLTOALL=2 / FUSED_MC2=3</code> 与单卡 Token 阈值 <code>512 / 512 / 16384</code></span></li>
-            <li><span class="val-path">vllm_ascend/ascend_config.py</span> <span class="val-sym">enable_fused_mc2 / megamoe_shared_expert_fusion</span> <span class="val-anchor-desc">0/1/2/3 四档通算融合开关及 <code>A5_SUPPORT_MEGA_MOE_QUANT_TYPES = {W4A4MXFP, W4A8MXFP, W8A8MXFP}</code></span></li>
-            <li><span class="val-path">vllm_ascend/ops/fused_moe/router/</span> <span class="val-sym">create_ascend_fused_moe_router / AscendFusedTopKRouter / AscendGroupedTopKRouter</span> <span class="val-anchor-desc">路由工厂与 <code>check_npu_moe_gating_top_k</code> 硬件融合 TopK 探测</span></li>
-            <li><span class="val-path">vllm_ascend/ops/fused_moe/token_dispatcher.py</span> <span class="val-sym">MoETokenDispatcher / TokenDispatcherWithAllGather / All2AllV / MC2</span> <span class="val-anchor-desc">Token Permute / Unpermute 与多路径分发器实现</span></li>
-            <li><span class="val-path">vllm_ascend/ops/fused_moe/moe_comm_method.py</span> <span class="val-sym">MoECommMethod / AllGatherCommImpl / AlltoAllCommImpl / MC2CommImpl / FusedMC2CommImpl</span> <span class="val-anchor-desc">四大通信后端封装及 <code>get_moe_comm_method / setup_moe_comm_method</code></span></li>
-            <li><span class="val-path">vllm_ascend/ops/fused_moe/ (共 25 .py)</span> <span class="val-sym">AscendMoERunner / prepare_finalize.py / moe_mlp.py / routed_experts.py / gate_linear.py</span> <span class="val-anchor-desc">FusedMoE 执行主骨架、门控投影与路由专家 MLP</span></li>
-            <li><span class="val-path">vllm_ascend/ops/fused_moe/mega_moe_context.py</span> <span class="val-sym">MainOwnedMegaMoEBuffer / ExpertLayout / try_share_mega_moe_buffer</span> <span class="val-anchor-desc">A5 对称内存复用上下文及 <code>try_share_dspark_mega_moe_buffer()</code> 投机共享</span></li>
-            <li><span class="val-path">vllm_ascend/ops/fused_moe/shared_experts.py</span> <span class="val-sym">AscendSharedExperts / SharedExpertParallelMode / SharedExpertMLPPath</span> <span class="val-anchor-desc">5 种共享专家并行模式（含 <code>FINE_GRAINED_TENSOR_PARALLEL</code>）与执行路径</span></li>
-            <li><span class="val-path">csrc/mc2/ &amp; csrc/gmm/</span> <span class="val-sym">dispatch_ffn_combine (_bf16 / _w4_a8) · grouped_matmul_swiglu_quant (_v2 / _weight_nz_tensor_list)</span> <span class="val-anchor-desc">昇腾自研 Ascend C 通算融合与 GroupedMatmul+SwiGLU+Quant 内核族</span></li>
-          </ul>
-        </div>
+        </details>
 
         <div class="val-links-bar">
           <span class="val-links-label">延伸精读：</span>
@@ -745,7 +730,7 @@
             badge: "ALLGATHER = 0",
             tone: "amber",
             headline: "规整大包全卡聚合，零碎片重排，高并发 / 大 Prefill 反而稳赢",
-            insight: "所有卡先用一次 AllGather 拼出完整 Hidden，再各自只挑归属本地专家的 Token 算 GroupedMatmul，最后 ReduceScatter 归约回原卡。无单卡 Token 上限，大批量下比变长 AllToAll 带宽效率更高（见 PR #22872）。",
+            insight: "所有卡先通过一次 AllGather 拿到完整 Hidden，再各自只算归属本地专家的 Token，最后 ReduceScatter 回原卡。无单卡上限，大批量下比变长 AllToAll 带宽效率更高（见 PR #22872）。",
             showGroups: ["moe-grp-ag"],
             activeIds: ["ag-npus", "ag-comm", "ag-gmm", "ag-shared", "ag-out"],
             edgeIds: ["ag-e1", "ag-e2", "ag-e3", "ag-e4", "ag-e5", "ag-e6", "ag-e7", "ag-e8"],
@@ -756,7 +741,7 @@
             metrics: [
               { label: "通信次数", value: "2 次 (AG + RS)", tone: "amber" },
               { label: "并发甜蜜区", value: "超大 Prefill / 低 EP", tone: "emerald" },
-              { label: "最大限制/瓶颈", value: "无上限 · 大 EP 流量胀", tone: "rose" }
+              { label: "主要限制", value: "无上限 · 大 EP 流量胀", tone: "rose" }
             ]
           },
           {
@@ -765,7 +750,7 @@
             badge: "ALLTOALL = 2",
             tone: "blue",
             headline: "按路由精准点对点寄送，消除无关广播，大 EP 集群高吞吐主力",
-            insight: "各卡先按目标专家所在 NPU 做 Permute 打包，经 AllToAllV 仅把命中 Token 发给对应卡，算完 GMM 再 AllToAllV 回传并 Unpermute。超出 512 tok/rank 上限时自动接棒 MC2，亦可叠加 DBO 双批掩盖。",
+            insight: "各卡先按目标 NPU 做 Permute 打包，经 AllToAllV 只发命中 Token，算完 GMM 再回传 Unpermute。单卡超出 512 tok 自动接棒 MC2，也可叠加 DBO 双微批掩盖通信。",
             showGroups: ["moe-grp-a2a"],
             activeIds: ["a2a-npus", "a2a-disp", "a2a-gmm", "a2a-shared", "a2a-comb"],
             edgeIds: ["a2a-e1", "a2a-e2", "a2a-e3", "a2a-e4", "a2a-e5", "a2a-e6", "a2a-e7", "a2a-e8"],
@@ -785,7 +770,7 @@
             badge: "MC2 = 1",
             tone: "emerald",
             headline: "把 Permute、量化与高速通信焊进硬件核，极限压低小批量 Decode 时延",
-            insight: "利用昇腾超节点高速互联，moe_distribute_dispatch 与 moe_distribute_combine 直接在 AI Core 核内完成重排、发包、收包与 TopK 加权。开启 enable_fused_mc2=1 还可进一步合为 dispatch_ffn_combine（EP≤32）。",
+            insight: "依托超节点高速互联，moe_distribute_dispatch 与 combine 在 AI Core 核内直接完成重排、发包、收包与 TopK 加权。开启 enable_fused_mc2=1 可进一步合为 dispatch_ffn_combine（EP≤32）。",
             showGroups: ["moe-grp-mc2"],
             activeIds: ["mc2-npus", "mc2-disp", "mc2-gmm", "mc2-shared", "mc2-comb"],
             edgeIds: ["mc2-e1", "mc2-e2", "mc2-e3", "mc2-e4", "mc2-e5"],
@@ -804,8 +789,8 @@
             label: "4. MegaMoE (fused_mc2=3)",
             badge: "FUSED_MC2 = 3",
             tone: "violet",
-            headline: "A5 对称内存 + 1 颗巨型融合核：路由通信、MXFP GMM 与共享专家全合一",
-            insight: "借助 A5 对称内存缓冲（MainOwnedMegaMoEBuffer）与 cann_ops_transformer，MegaMoE 把单卡 Token 上限暴涨 32 倍至 16384；设 enable_fused_mc2=3 后连 SharedExpert 也一并吸进同一融合核，彻底消除核间空泡与多流同步。",
+            headline: "A5 对称内存 + 1 颗超级融合核：路由通信、MXFP GMM 与共享专家全合一",
+            insight: "借助 A5 对称内存缓冲（MainOwnedMegaMoEBuffer），MegaMoE 将单卡上限抬升 32 倍至 16,384；设 enable_fused_mc2=3 后连 SharedExpert 也吸进同一核，彻底消灭核间空泡。",
             showGroups: ["moe-grp-mega"],
             activeIds: ["mega-in", "mega-kernel", "mega-out"],
             edgeIds: ["mega-e1", "mega-e2", "mega-e3", "mega-e4"],
@@ -829,8 +814,8 @@
         steps: [
           {
             badge: "Step 1/6 · Hidden 输入",
-            title: "接收 AddRMSNorm 输出，同时兵分两路送往路由主干与共享旁路",
-            caption: "经过 Attention 与残差归一化后的隐藏状态 x 尺寸为 [T, H]（如 DeepSeek H=7168）。它既要进入路由专家打分挑选 Top-K，也要同步送入 SharedExpert 旁路计算常驻通用知识。",
+            title: "接收 AddRMSNorm 输出，兵分两路送往路由主干与共享旁路",
+            caption: "经过 Attention 与残差归一化后的隐藏状态 x 尺寸为 [T, H]。它一路进路由专家挑 Top-K，另一路同步送进 SharedExpert 旁路。",
             tensor: [
               "hidden_states: [T, H] (BF16 / FP16)",
               "Entry: AscendMoERunner (vllm_ascend/ops/fused_moe/fused_moe.py)"
@@ -844,8 +829,8 @@
           },
           {
             badge: "Step 2/6 · Router TopK 选专家",
-            title: "门控线性层打分 + 硬件融合 TopK 选出每个 Token 的 K 个专家",
-            caption: "gate_linear.py 算出每个 Token 对 256 个专家的亲和度 logits，再经 AscendFusedTopKRouter 或 AscendGroupedTopKRouter 选出得分最高的 K=8 个专家编号与归一化权重。",
+            title: "门控线性层打分 + 硬件融合 TopK 挑出每个 Token 的 K 个专家",
+            caption: "gate_linear.py 算出每个 Token 对 256 位专家的亲和度 logits，再由片上融合 TopK 选出得分最高的 K=8 个专家编号与权重。",
             tensor: [
               "router_logits: [T, E=256] → topk_ids: [T, K=8] (int32)",
               "topk_weights: [T, K=8] (float32) · check_npu_moe_gating_top_k"
@@ -860,8 +845,8 @@
           },
           {
             badge: "Step 3/6 · Token Permute & Dispatch",
-            title: "按专家重排并跨卡分发 Token，自动选用 AG / A2A / MC2 / MegaMoE",
-            caption: "prepare_finalize.py 与 MoETokenDispatcher 将散乱 Token 按目标专家聚拢，再由 select_moe_comm_method 选出的通信通道发往持有对应专家的 NPU，同时生成每专家切片长度 group_list。",
+            title: "按目标专家重排并跨卡分发 Token，自动切换四条通算通道",
+            caption: "Dispatcher 将散乱 Token 按专家聚拢，经 select_moe_comm_method 选出的通信通道发往持有对应专家的 NPU，同时生成切片长度 group_list。",
             tensor: [
               "recv_x: [T_recv, H] (量化路径下为 INT8 / MXFP 压缩态)",
               "group_list: [E_local] · MoECommMethod.prepare()"
@@ -876,8 +861,8 @@
           },
           {
             badge: "Step 4/6 · GroupedMatmul + SwiGLU",
-            title: "单核批量算完本地所有专家的 Gate/Up、SwiGLU 激活量化与 Down",
-            caption: "各 NPU 调用 csrc/gmm/ 下的 grouped_matmul_swiglu_quant_v2 或 weight_nz_tensor_list 版本，一次内核发射连贯算完 Gate/Up 投影、片上 SwiGLU 激活量化与 Down 投影，大幅减少 HBM 往返。",
+            title: "单核批量算完本地所有专家的 Gate/Up、SwiGLU 量化与 Down",
+            caption: "各 NPU 调用 csrc/gmm/ 的融合核（V2 或 NZ 列表版），一次内核启动连贯完成 Gate/Up、片上 SwiGLU 激活量化与 Down 投影，大幅砍掉 HBM 往返。",
             tensor: [
               "Gate/Up + SwiGLU: [T_recv, H] → [T_recv, I_moe] (片上融合量化)",
               "Down GMM: [T_recv, I_moe] → expert_out: [T_recv, H]"
@@ -892,8 +877,8 @@
           },
           {
             badge: "Step 5/6 · Combine + Weighted Sum",
-            title: "将专家输出寄回原卡，Unpermute 并按 topk_weights 加权求和",
-            caption: "每张 NPU 把算好的 expert_out 经 ReduceScatter / AllToAllV / moe_distribute_combine 寄回原发起卡，按对应 Token 的 topk_weights 乘权累加得到路由总结果 routed_out [T, H]。",
+            title: "把专家输出寄回原卡，Unpermute 并按 topk_weights 加权求和",
+            caption: "各卡把算好的 expert_out 经 ReduceScatter / AllToAllV / moe_distribute_combine 寄回原卡，按对应权重求和得到路由总结果 routed_out [T, H]。",
             tensor: [
               "routed_out = Σ_{k=1..K} topk_weights[:,k] * y_k → [T, H]",
               "Method: MoECommMethod.finalize() / moe_distribute_combine"
@@ -909,7 +894,7 @@
           {
             badge: "Step 6/6 · SharedExpert 汇合输出",
             title: "路由输出与共享专家结果相加，完成整层 FusedMoE 前向",
-            caption: "独立流跑完的 SharedExpert（或 enable_fused_mc2=3 核内同步算完的共享分支）与 routed_out 在 [T, H] 维度汇合相加，随后交棒给下一 Transformer 层的 AddRMSNorm 与 Attention。",
+            caption: "辅助流跑完的 SharedExpert（或 enable_fused_mc2=3 核内算完的共享分支）与 routed_out 在 [T, H] 汇合相加，随后进入下一层 AddRMSNorm。",
             tensor: [
               "final_out = routed_out [T, H] + shared_out [T, H]",
               "Next Layer: AddRMSNorm → MLA / SFA / FIA"
