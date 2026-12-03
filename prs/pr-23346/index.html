@@ -738,76 +738,10 @@
       .tab-panel { display: block !important; page-break-inside: avoid; }
     }
   </style>
-<style id="val-portal-bar-css">
-.val-portal-bar{
-  box-sizing:border-box;
-  width:100%;
-  min-height:40px;
-  padding:6px 18px;
-  background:#f1f5f9;
-  border-bottom:1px solid #cbd5e1;
-  display:flex;
-  flex-wrap:wrap;
-  align-items:center;
-  justify-content:space-between;
-  gap:8px 14px;
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-  font-size:12.5px;
-  line-height:1.4;
-  color:#334155;
-  position:relative;
-  z-index:60;
-}
-.val-portal-bar *{box-sizing:border-box;}
-.val-portal-left,.val-portal-right{
-  display:flex;flex-wrap:wrap;align-items:center;gap:8px;
-}
-.val-portal-bar a{
-  color:#1d4ed8;text-decoration:none;font-weight:600;
-  padding:3px 9px;border-radius:6px;
-  background:#ffffff;border:1px solid #cbd5e1;
-  transition:background .15s ease,border-color .15s ease,color .15s ease;
-}
-.val-portal-bar a:hover{
-  background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;
-}
-.val-portal-bar a.val-primary{
-  background:#1e3a8a;color:#ffffff;border-color:#1e3a8a;
-}
-.val-portal-bar a.val-primary:hover{
-  background:#1d4ed8;border-color:#1d4ed8;color:#ffffff;
-}
-.val-portal-sep{color:#94a3b8;font-size:11px;}
-.val-portal-cur{
-  font-weight:700;color:#0f172a;padding:2px 6px;
-}
-.val-portal-tag{
-  font-size:11.5px;color:#475569;font-weight:500;
-}
-</style>
+  <link rel="stylesheet" href="../../shared/site-shell.css" />
 </head>
-<body>
-<nav class="val-portal-bar" aria-label="学习仓库全局导航"><div class="val-portal-left"><a class="val-primary" href="../../index.html">← 学习总门户</a><a href="../index.html">PR 实战馆</a><span class="val-portal-sep">/</span><span class="val-portal-cur">PR #23346 · A5 小批量多流门控 & DSA 开关</span></div><div class="val-portal-right"><span class="val-portal-tag">关联知识点：</span><a href="../../modules/features-graph-stream.html">图与多流模块</a><a href="../../modules/operators-attention.html">Attention/DSA 算子</a><a href="../../wiki/graph-mode.html">Wiki·图模式</a></div></nav>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
-        <a href="../index.html" style="color:inherit;display:flex;align-items:center;gap:10px;text-decoration:none;">
-          <span class="brand-badge">PR #23346</span>
-          <span>vllm-ascend · A5 小批量 Eager 多流门控与 DSA 开关修复</span>
-        </a>
-      </div>
-      <nav class="nav-links" aria-label="章节导航">
-        <a href="#overview">全景总览</a>
-        <a href="#problem">① 问题与根因</a>
-        <a href="#design">② 设计思路与取舍</a>
-        <a href="#architecture">③ 代码思路与架构</a>
-        <a href="#benchmark">④ 性能实测与边界</a>
-        <a href="#code-diff">⑤ 逐文件代码精读</a>
-      </nav>
-    </div>
-  </header>
-
-  <main class="container">
+<body class="vs-has-shell vs-page-pr">
+<main class="container">
     <!-- HERO & EXECUTIVE KPI -->
     <section class="hero">
       <div class="eyebrow">Upstream PR Technical Walkthrough · Commits 5c218fa9a → e7a8c8fcd → 0a0348f38</div>
@@ -1902,5 +1836,6 @@
       });
     })();
   </script>
+  <script src="../../shared/site-shell.js" data-root="../../" data-page="prs/pr-23346/index.html"></script>
 </body>
 </html>

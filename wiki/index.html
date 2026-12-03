@@ -14,10 +14,11 @@
   <script defer src="app.js?rev=12faea6d"></script>
   <script defer src="pd-model.js?rev=28ee4329"></script>
   <script defer src="pd-app.js?rev=672b09ff"></script>
+  <link rel="stylesheet" href="../shared/site-shell.css" />
 </head>
-<body>
+<body class="vs-has-shell vs-page-wiki">
 <div class="reading-progress" id="readingProgress"></div>
-<aside class="sidebar" id="sidebar"><a class="val-back-portal" href="../index.html">← 返回 vLLM-Ascend 学习总门户</a>
+<aside class="sidebar" id="sidebar">
   <a class="brand" href="#overview" aria-label="Inference Wiki 首页"><span class="brand-mark"><i></i><i></i><i></i></span><span>Inference<span class="brand-sub">图解推理系统</span></span><b>WIKI</b></a>
   <button class="search-trigger" data-search><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>搜索知识点</span><kbd>⌘ K</kbd></button>
   <div class="nav-group-label">学习篇章</div><nav class="main-nav wiki-chapters" aria-label="学习篇章"><details class="wiki-chapter-current" data-nav-chapter="index" open><summary aria-current="page"><span>调度、PD 与 KV</span></summary><nav class="main-nav chapter-nav" aria-label="本章目录">
@@ -33,7 +34,7 @@
   <div class="sidebar-bottom"><span class="status-dot"></span>教学简化模型<span class="sidebar-bottom-note">基于项目原稿 · 2026.10</span></div>
 </aside>
 <div class="page-shell">
-  <header class="topbar"><button class="mobile-menu" id="menuToggle" aria-label="展开目录" aria-expanded="false">☰</button><div class="breadcrumb"><a class="val-crumb-home" href="../index.html">学习总门户</a><span>/</span>推理系统 <span>/</span> <strong>LLM 推理调度与执行</strong></div><a class="source-link" href="source.md" target="_blank" rel="noopener">阅读本章文稿 <span>↗</span></a></header>
+  <header class="topbar"><button class="mobile-menu" id="menuToggle" aria-label="展开目录" aria-expanded="false">☰</button><div class="breadcrumb">推理系统 <span>/</span> <strong>LLM 推理调度与执行</strong></div><a class="source-link" href="source.md" target="_blank" rel="noopener">阅读本章文稿 <span>↗</span></a></header>
   <main>
     <section class="hero observed" id="overview" data-title="概览与学习路线" data-search-text="教学 vLLM Ascend 混部调度 Prefill Decode 稳态">
       <div class="hero-copy">
@@ -235,5 +236,6 @@ KDA 固定部分 = 41.875 MiB / 请求</code></pre>
 </div>
 <dialog id="searchDialog"><div class="search-dialog-input"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="searchInput" type="search" placeholder="搜索：TPOT、稳态、KV、8192…" aria-label="搜索Wiki知识点"><button id="closeSearch" aria-label="关闭搜索">Esc</button></div><div id="searchResults" class="search-results"></div><div class="search-dialog-footer">搜索本页全部知识单元 <span>Enter 打开首项 · Esc 关闭</span></div></dialog>
 <div id="toast" class="toast" role="status"></div>
+  <script src="../shared/site-shell.js" data-root="../" data-page="wiki/index.html"></script>
 </body>
 </html>

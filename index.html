@@ -524,53 +524,205 @@
     }
     .portal-footer strong { color: var(--ink-2); }
 
+    /* Full 30-Page Book Table of Contents (#book-toc) */
+    .btoc-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .btoc-head h2 {
+      margin: 0;
+      font-size: 20px;
+      color: var(--ink);
+    }
+    .btoc-sub {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .btoc-tip {
+      font-size: 12px;
+      color: var(--blue);
+      background: var(--blue-soft);
+      border: 1px solid var(--blue-border);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .btoc-home-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      border-radius: 10px;
+      background: linear-gradient(90deg, #eff6ff 0%, #f8fafc 100%);
+      border: 1px solid var(--blue-border);
+      color: var(--ink);
+      text-decoration: none;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .btoc-home-row:hover {
+      border-color: var(--blue);
+      background: #e0edff;
+      text-decoration: none;
+    }
+    .btoc-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .btoc-col {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .btoc-col.accent-blue { border-top: 3px solid var(--blue); }
+    .btoc-col.accent-violet { border-top: 3px solid var(--violet); }
+    .btoc-col.accent-amber { border-top: 3px solid var(--amber); }
+    .btoc-col.accent-emerald { border-top: 3px solid var(--emerald); }
+    .btoc-col-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .btoc-col-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--ink);
+    }
+    .btoc-col-count {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 1px 8px;
+    }
+    .btoc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .btoc-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: var(--surface-tint);
+      color: var(--ink);
+      text-decoration: none;
+      transition: border-color 0.13s ease, background 0.13s ease, transform 0.13s ease;
+    }
+    .btoc-row:hover {
+      border-color: var(--blue-border);
+      background: var(--blue-soft);
+      text-decoration: none;
+      transform: translateX(1px);
+    }
+    .btoc-code {
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 10.8px;
+      font-weight: 800;
+      color: var(--muted);
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 5px;
+      min-width: 34px;
+      text-align: center;
+      margin-top: 1px;
+    }
+    .btoc-body {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .btoc-title-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .btoc-title-line strong {
+      font-size: 13.3px;
+      font-weight: 750;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+    .btoc-row:hover .btoc-title-line strong {
+      color: var(--blue);
+    }
+    .btoc-desc {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.42;
+      margin-top: 2px;
+    }
+    .btoc-kind {
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 750;
+      border-radius: 4px;
+      padding: 1px 6px;
+      line-height: 1.45;
+    }
+    .btoc-kind.mod { background: var(--blue-soft); color: var(--blue); }
+    .btoc-kind.wiki { background: var(--emerald-soft); color: var(--emerald); }
+    .btoc-kind.pr { background: var(--violet-soft); color: var(--violet); }
+    .btoc-kind.topic { background: var(--amber-soft); color: var(--amber-deep); }
+    .btoc-kind.hub { background: #e2e8f0; color: #334155; }
+
     @media (max-width: 980px) {
       .portal-hero { padding: 20px 18px; }
       .portal-hero h1 { font-size: 24px; }
       .topic-strip { grid-template-columns: 1fr; }
+      .btoc-grid { grid-template-columns: 1fr; }
     }
   </style>
+  <link rel="stylesheet" href="shared/site-shell.css" />
 </head>
-<body id="top">
-  <div class="val-progress-track"><div class="val-progress-bar"></div></div>
-
-  <!-- Sticky Global Topbar -->
-  <header class="val-topbar">
-    <div class="val-topbar-inner">
-      <div class="val-brand">
-        <a class="val-home-btn" href="index.html">vLLM-Ascend 学习总门户</a>
-        <span class="val-mod-badge">origin/main · 5f81808e1</span>
-      </div>
-      <nav class="val-nav-links" aria-label="全站导航">
-        <a href="modules/scheduling.html">1 调度与执行</a>
-        <a href="modules/features-graph-stream.html">2A 图与多流</a>
-        <a href="modules/features-parallel-quant.html">2B 并行·投机·量化</a>
-        <a href="modules/operators-attention.html">3A Attention</a>
-        <a href="modules/operators-moe.html">3B FusedMoE</a>
-        <a href="modules/operators-fusion.html">3C 融合算子栈</a>
-        <a class="nav-pr" href="prs/index.html">PR 实战馆</a>
-        <a class="nav-wiki" href="wiki/index.html">Wiki 14章</a>
-      </nav>
-    </div>
-  </header>
-
+<body id="top" class="vs-has-shell vs-page-home">
   <main class="portal-shell">
     <!-- ================================================================
-         HERO + 镇站交互动图
+         HERO BANNER
          ================================================================ -->
-    <section class="portal-hero" id="token-journey">
+    <section class="portal-hero" id="portal-hero">
       <div class="portal-hero-top">
         <div>
-          <span class="val-kicker">FIRST-PRINCIPLES ATLAS · 100% OFFLINE FILE:// READY</span>
+          <span class="val-kicker">FIRST-PRINCIPLES ATLAS · 30 CHAPTERS · 100% OFFLINE FILE:// READY</span>
           <h1>vLLM-Ascend 全景图解与实战学习站</h1>
           <p class="portal-hero-sub">
             调度 → 特性 → 算子 → 个人实战 PR + 14 章底层交互百科，基于 <code>origin/main</code> (<code>5f81808e1</code>) 源码实证，零依赖双击即读。
           </p>
           <div class="portal-jump-bar">
-            <a class="portal-jump-pill primary" href="#roadmap">四大支柱路线图 ↓</a>
+            <a class="portal-jump-pill primary" href="#book-toc">全书 30 篇完整目录 ↓</a>
+            <a class="portal-jump-pill" href="#token-journey">1 Token 交互动图</a>
+            <a class="portal-jump-pill" href="#roadmap">四大支柱路线图</a>
             <a class="portal-jump-pill" href="#pillar-pr">实战 PR 馆 (5 PR + 3 专题)</a>
-            <a class="portal-jump-pill" href="#wiki-14">底层交互百科 14 章</a>
-            <a class="portal-jump-pill" href="#learning-paths">3 条推荐学习路径</a>
+            <a class="portal-jump-pill" href="#learning-paths">3 条推荐路径</a>
           </div>
         </div>
       </div>
@@ -589,9 +741,110 @@
           <div class="val-stat-lbl">含调度/PD/EP/EPLB/KV/量化 10 个底层模拟器</div>
         </div>
         <div class="val-stat">
-          <div class="val-stat-val">0 CDN · 0 构建</div>
-          <div class="val-stat-lbl">纯静态 HTML/SVG/JS，断网本地 file:// 零报错</div>
+          <div class="val-stat-val">全站 30 篇目录</div>
+          <div class="val-stat-lbl">左侧常驻目录树 + `/` 关键词秒搜 + 上下篇翻页</div>
         </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         全书 30 篇完整目录 (Table of Contents)
+         ================================================================ -->
+    <section class="val-section" id="book-toc">
+      <div class="btoc-head">
+        <div>
+          <h2>全书 30 篇完整目录（Table of Contents）</h2>
+          <p class="btoc-sub">按「调度执行 → 核心特性 → 底层算子 → 个人实战 PR」四大板块排布，每篇一句人话说明，点标题直达。</p>
+        </div>
+        <span class="btoc-tip">按 <code>/</code> 键随时在左侧目录栏搜索全站 30 篇</span>
+      </div>
+
+      <a class="btoc-home-row" href="#token-journey">
+        <span class="btoc-code">00</span>
+        <span class="btoc-kind hub">总览</span>
+        <strong>全景首页 &amp; 1 Token 穿越全链路</strong>
+        <span class="btoc-desc" style="margin:0">—— 6 步动态演示 1 个 Token 从调度、算子到采样吐字的完整生命周期（本页下方直接演播 ↓）</span>
+      </a>
+
+      <div class="btoc-grid">
+        <!-- Part I -->
+        <div class="btoc-col accent-blue">
+          <div class="btoc-col-head">
+            <h3>一、调度与执行引擎</h3>
+            <span class="btoc-col-count">6 篇</span>
+          </div>
+          <ul class="btoc-list">
+            <li><a class="btoc-row" href="modules/scheduling.html"><span class="btoc-code">1.1</span><span class="btoc-body"><span class="btoc-title-line"><strong>调度、插件、MRv2 与 KV 全局图解</strong><span class="btoc-kind mod">精讲</span></span><span class="btoc-desc">讲清插件怎样接管 vLLM、请求怎样拼批，以及四态 KV 生命周期。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/execution.html"><span class="btoc-code">1.2</span><span class="btoc-body"><span class="btoc-title-line"><strong>调度器、请求批处理与异步执行</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">从一轮调度到一次前向：input_ids、slot_mapping 与异步提交。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/kv-cache-layouts.html"><span class="btoc-code">1.3</span><span class="btoc-body"><span class="btoc-title-line"><strong>KV Cache 块表与显存布局</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">物理页表 block_table、GQA/MLA 显存排布与递归状态管理。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/pd-disaggregation.html"><span class="btoc-code">1.4</span><span class="btoc-body"><span class="btoc-title-line"><strong>PD 分离：Prefill/Decode 跨机传 KV</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">Prefill 与 Decode 分机部署时，请求如何交接、KV 怎样跨机传输。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/kv-pooling.html"><span class="btoc-code">1.5</span><span class="btoc-body"><span class="btoc-title-line"><strong>KV 池化与多级缓存</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">单机混部与跨机场景下，共享 KV 缓存池的命中复用与多级换出。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/sparse-offload.html"><span class="btoc-code">1.6</span><span class="btoc-body"><span class="btoc-title-line"><strong>稀疏卸载与冷热页调度</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">长上下文显存告急时，冷热 KV 页怎样按需卸载到主机内存再换入。</span></span></a></li>
+          </ul>
+        </div>
+
+        <!-- Part II -->
+        <div class="btoc-col accent-violet">
+          <div class="btoc-col-head">
+            <h3>二、核心特性与性能优化</h3>
+            <span class="btoc-col-count">8 篇</span>
+          </div>
+          <ul class="btoc-list">
+            <li><a class="btoc-row" href="modules/features-graph-stream.html"><span class="btoc-code">2.1</span><span class="btoc-body"><span class="btoc-title-line"><strong>ACLGraph 图模式、编译融合与多流重叠</strong><span class="btoc-kind mod">精讲</span></span><span class="btoc-desc">一次录图反复重放消 CPU 气泡，叠加 FX 融合与双流重叠压榨 NPU。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/graph-mode.html"><span class="btoc-code">2.2</span><span class="btoc-body"><span class="btoc-title-line"><strong>ACLGraph 录图与重放边界</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">图捕获约束、分段重放边界以及和异步执行的协同关系。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/dbo.html"><span class="btoc-code">2.3</span><span class="btoc-body"><span class="btoc-title-line"><strong>DBO 双微批重叠流水</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">把一个 batch 拆成两微批，让通信和计算错峰重叠跑满芯片。</span></span></a></li>
+            <li><a class="btoc-row" href="modules/features-parallel-quant.html"><span class="btoc-code">2.4</span><span class="btoc-body"><span class="btoc-title-line"><strong>6 维并行、EPLB、投机解码与量化</strong><span class="btoc-kind mod">精讲</span></span><span class="btoc-desc">一张图吃透 TP/DP/EP/SP/PCP/DCP、专家均衡、投机与低比特量化。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/context-parallel.html"><span class="btoc-code">2.5</span><span class="btoc-body"><span class="btoc-title-line"><strong>上下文并行：TP / SP / PCP / DCP</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">超长序列沿序列维切分多卡并行，再把局部 Attention 归并还原。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/load-balancing.html"><span class="btoc-code">2.6</span><span class="btoc-body"><span class="btoc-title-line"><strong>负载均衡：DPLB 与 EPLB</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">请求与 MoE 热专家冷热不均时，如何动态打散与迁移负载。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/speculation.html"><span class="btoc-code">2.7</span><span class="btoc-body"><span class="btoc-title-line"><strong>投机解码：MTP / Eagle / DSpark</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">先猜多个草稿词再一次并行验证，用富裕算力换更低吐字时延。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/quantization.html"><span class="btoc-code">2.8</span><span class="btoc-body"><span class="btoc-title-line"><strong>量化：W8A8 / MXFP / KV 量化</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">低位宽、分组尺度与量化算子执行，如何在精度和显存带宽间取舍。</span></span></a></li>
+          </ul>
+        </div>
+
+        <!-- Part III -->
+        <div class="btoc-col accent-amber">
+          <div class="btoc-col-head">
+            <h3>三、核心算子与底层融合</h3>
+            <span class="btoc-col-count">6 篇</span>
+          </div>
+          <ul class="btoc-list">
+            <li><a class="btoc-row" href="modules/operators-attention.html"><span class="btoc-code">3.1</span><span class="btoc-body"><span class="btoc-title-line"><strong>Attention 全家桶：FIA / MLA / DSA / GDN</strong><span class="btoc-kind mod">精讲</span></span><span class="btoc-desc">对比稠密分页、MLA 权重吸收、DSA 稀疏选页与 GDN 线性注意力。</span></span></a></li>
+            <li><a class="btoc-row" href="modules/operators-moe.html"><span class="btoc-code">3.2</span><span class="btoc-body"><span class="btoc-title-line"><strong>FusedMoE 通算融合：AllGather / MC2 / MegaMoE</strong><span class="btoc-kind mod">精讲</span></span><span class="btoc-desc">拆解 MoE 路由分发与 4 种跨卡通信融合形态，看清通算边界。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/ep-communication.html"><span class="btoc-code">3.3</span><span class="btoc-body"><span class="btoc-title-line"><strong>EP 专家并行通信与 Profiling</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">专家并行下 AllToAll/MC2 通信算子选型与计算重叠 Profiling 分析。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/model-layers.html"><span class="btoc-code">3.4</span><span class="btoc-body"><span class="btoc-title-line"><strong>Transformer 模型层分支图谱</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">把一层 Transformer 里的 Attention、FFN 与 MoE 分支逻辑一网打尽。</span></span></a></li>
+            <li><a class="btoc-row" href="modules/operators-fusion.html"><span class="btoc-code">3.5</span><span class="btoc-body"><span class="btoc-title-line"><strong>三层算子融合栈：Python → Triton → Ascend C</strong><span class="btoc-kind mod">精讲</span></span><span class="btoc-desc">为什么要在片上 UB SRAM 融合碎片算子，以及三层栈各自职责。</span></span></a></li>
+            <li><a class="btoc-row" href="wiki/index.html"><span class="btoc-code">3.6</span><span class="btoc-body"><span class="btoc-title-line"><strong>Inference-Wiki 14 章总览索引</strong><span class="btoc-kind wiki">百科</span></span><span class="btoc-desc">交互式混部调度实验室、PD 交接播放器与 14 章底层百科总入口。</span></span></a></li>
+          </ul>
+        </div>
+
+        <!-- Part IV -->
+        <div class="btoc-col accent-emerald">
+          <div class="btoc-col-head">
+            <h3>四、个人实战 PR 馆</h3>
+            <span class="btoc-col-count">9 篇</span>
+          </div>
+          <ul class="btoc-list">
+            <li><a class="btoc-row" href="prs/index.html"><span class="btoc-code">4.0</span><span class="btoc-body"><span class="btoc-title-line"><strong>实战 PR 与架构专题总览</strong><span class="btoc-kind hub">总览</span></span><span class="btoc-desc">按优化域筛选 5 篇真实 PR 与 3 篇专题，直达知识点双向映射表。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/pr-23346/index.html"><span class="btoc-code">#23346</span><span class="btoc-body"><span class="btoc-title-line"><strong>A5 小批 Eager 多流门控 &amp; DSA 开关</strong><span class="btoc-kind pr">PR</span></span><span class="btoc-desc">8 级小批动态门控止住多流切流反噬，Replay 尾段耗时降 18.1%。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/pr-22872/index.html"><span class="btoc-code">#22872</span><span class="btoc-body"><span class="btoc-title-line"><strong>高并发原生 AllGather + W4A8MXFP Prefill</strong><span class="btoc-kind pr">PR</span></span><span class="btoc-desc">异步提前发起 O-Proj 通信 + 零拷贝直通，131K Prefill 降 8.5%。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/pr-23855/index.html"><span class="btoc-code">#23855</span><span class="btoc-body"><span class="btoc-title-line"><strong>DeepSeek-V4.1 HiSparse 独立适配</strong><span class="btoc-kind pr">PR</span></span><span class="btoc-desc">零 Core Patch 适配 + 动态 SWA 打包，262K 并发直接翻倍。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/pr-22716/index.html"><span class="btoc-code">#22716</span><span class="btoc-body"><span class="btoc-title-line"><strong>HiSparse 子页 PA_BSND 与 PCP 修复</strong><span class="btoc-kind pr">PR</span></span><span class="btoc-desc">16-row 子页零拷贝对齐与统一 Staged Prefill，挽回 11.1% KV 显存块。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/pr-21892/index.html"><span class="btoc-code">#21892</span><span class="btoc-body"><span class="btoc-title-line"><strong>PCP × HiSparse 协同图解设计</strong><span class="btoc-kind pr">PR</span></span><span class="btoc-desc">14 张源码级架构图拆透 PCP 与稀疏卸载的双行布局和通信契约。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/topics/hisparse.html"><span class="btoc-code">专题 A</span><span class="btoc-body"><span class="btoc-title-line"><strong>HiSparse 架构深度笔记</strong><span class="btoc-kind topic">专题</span></span><span class="btoc-desc">13 章 9 图理清 GPU/Host/Indexer/Staging 四类缓存因果链。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/topics/pcp.html"><span class="btoc-code">专题 B</span><span class="btoc-body"><span class="btoc-title-line"><strong>PCP 上下文并行专题</strong><span class="btoc-kind topic">专题</span></span><span class="btoc-desc">剥离干扰还原 PCP 头尾负载均衡切分、跨 rank 交换与 hidden 恢复。</span></span></a></li>
+            <li><a class="btoc-row" href="prs/topics/hisparse-pcp.html"><span class="btoc-code">专题 C</span><span class="btoc-body"><span class="btoc-title-line"><strong>HiSparse × PCP 融合专题</strong><span class="btoc-kind topic">专题</span></span><span class="btoc-desc">理清全局控制面与局部数据面叠加契约（覆盖 Graph / MTP / PD 边界）。</span></span></a></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         镇站交互动图：1 Token 穿越 vLLM-Ascend 全链路
+         ================================================================ -->
+    <section class="val-section" id="token-journey">
+      <div class="val-sec-head">
+        <h2>1 Token 穿越全链路（6 步交互动图）</h2>
+        <p class="val-sec-sub">一步步跟踪 1 个 Token 从调度、MRv2、图与多流、并行量化、核心算子到片上融合与 KV 回流的完整轨迹。</p>
       </div>
 
       <!-- 镇站交互动图: VAL.createStepper 6 步全链路演播 -->
@@ -1597,5 +1850,6 @@
     }
   })();
   </script>
+  <script src="shared/site-shell.js" data-root="" data-page="index.html"></script>
 </body>
 </html>

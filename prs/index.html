@@ -221,23 +221,9 @@
     display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px;
   }
 </style>
+  <link rel="stylesheet" href="../shared/site-shell.css" />
 </head>
-<body>
-<header class="topbar">
-  <div class="topbar-inner">
-    <div class="brand-row">
-      <a class="back-btn" href="../index.html">← 学习总门户</a>
-      <span class="brand-title">PR 实战拆解馆 · vLLM-Ascend</span>
-    </div>
-    <nav class="top-links" aria-label="快捷切换">
-      <a href="#pr-list">5 篇 PR 实战</a>
-      <a href="#topics">3 篇深度专题</a>
-      <a href="#matrix">知识点反向映射</a>
-      <a href="../wiki/index.html">Inference Wiki 14章</a>
-    </nav>
-  </div>
-</header>
-
+<body class="vs-has-shell vs-page-pr">
 <main class="container">
   <section class="hero">
     <span class="hero-kicker">REAL-WORLD ENGINEERING · 100% OFFLINE FILE:// READY</span>
@@ -566,5 +552,6 @@
   });
 })();
 </script>
+  <script src="../shared/site-shell.js" data-root="../" data-page="prs/index.html"></script>
 </body>
 </html>

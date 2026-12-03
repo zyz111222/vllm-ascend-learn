@@ -79,56 +79,10 @@ footer{padding-top:24px;font-size:12px;color:var(--muted)}
 @media(max-width:1080px){.layout{grid-template-columns:minmax(0,1fr);padding:24px 20px 55px;gap:16px}.rail{position:static;max-height:none;padding:0}.rail .site-nav{display:flex;flex-wrap:wrap;gap:3px}.rail .site-nav a{flex:1;min-width:120px}.rail .toc{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px 16px}.rail small{display:none}.grid-2,.grid-3{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.layout{padding:20px 14px 45px}.rail .toc{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media print{.layout{display:block;padding:0}.rail,#progress,.tools{display:none}body{background:#fff;font-size:11.5px}.diagram{break-inside:avoid}.diagram-scroll{overflow:visible}.diagram svg{min-width:0;max-width:100%}.evidence:not([open]){display:none}.source pre{max-height:none;white-space:pre-wrap}.chapter{padding:18px 0}.table-scroll{overflow:visible}table{min-width:0;font-size:10.5px}}
-</style><style id="val-portal-bar-css">
-.val-portal-bar{
-  box-sizing:border-box;
-  width:100%;
-  min-height:40px;
-  padding:6px 18px;
-  background:#f1f5f9;
-  border-bottom:1px solid #cbd5e1;
-  display:flex;
-  flex-wrap:wrap;
-  align-items:center;
-  justify-content:space-between;
-  gap:8px 14px;
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-  font-size:12.5px;
-  line-height:1.4;
-  color:#334155;
-  position:relative;
-  z-index:60;
-}
-.val-portal-bar *{box-sizing:border-box;}
-.val-portal-left,.val-portal-right{
-  display:flex;flex-wrap:wrap;align-items:center;gap:8px;
-}
-.val-portal-bar a{
-  color:#1d4ed8;text-decoration:none;font-weight:600;
-  padding:3px 9px;border-radius:6px;
-  background:#ffffff;border:1px solid #cbd5e1;
-  transition:background .15s ease,border-color .15s ease,color .15s ease;
-}
-.val-portal-bar a:hover{
-  background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;
-}
-.val-portal-bar a.val-primary{
-  background:#1e3a8a;color:#ffffff;border-color:#1e3a8a;
-}
-.val-portal-bar a.val-primary:hover{
-  background:#1d4ed8;border-color:#1d4ed8;color:#ffffff;
-}
-.val-portal-sep{color:#94a3b8;font-size:11px;}
-.val-portal-cur{
-  font-weight:700;color:#0f172a;padding:2px 6px;
-}
-.val-portal-tag{
-  font-size:11.5px;color:#475569;font-weight:500;
-}
 </style>
-</head><body>
+  <link rel="stylesheet" href="../../shared/site-shell.css" />
+</head><body class="vs-has-shell vs-page-pr-rail">
 <div id="progress" aria-hidden="true"></div>
-<nav class="val-portal-bar" aria-label="学习仓库全局导航"><div class="val-portal-left"><a class="val-primary" href="../../index.html">← 学习总门户</a><a href="../index.html">PR 实战馆</a><span class="val-portal-sep">/</span><span class="val-portal-cur">PR #22716 · HiSparse Prefill 修复走读</span></div><div class="val-portal-right"><span class="val-portal-tag">关联知识点：</span><a href="../../modules/operators-attention.html">Attention/HiSparse 模块</a><a href="../topics/hisparse.html">HiSparse 专题</a><a href="../../wiki/sparse-offload.html">Wiki·稀疏卸载</a></div></nav>
 <div class="layout" id="top">
 <aside class="rail">
   <div class="brand">PR #22716 WALKTHROUGH<br>HISPARSE PREFILL FIX</div>
@@ -1000,4 +954,5 @@ window.addEventListener('scroll',()=>{
   document.getElementById('progress').style.width=(total>0?scrollY/total*100:0)+'%';
 },{passive:true});
 </script>
+  <script src="../../shared/site-shell.js" data-root="../../" data-page="prs/pr-22716/index.html"></script>
 </body></html>
