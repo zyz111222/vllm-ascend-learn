@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="稀疏 KV：Decode Offload 与 HiSparse：结合源码、图解和算例，说明推理时的数据流与执行顺序。"><title>稀疏 KV：Decode Offload 与 HiSparse · Inference Wiki</title><link rel="icon" href="assets/favicon.svg"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="reading.css"><link rel="stylesheet" href="chapters.css?rev=ec8c867f"><script defer src="chapter.js?rev=c47f333a"></script><link rel="stylesheet" href="offload.css?rev=10d82ffc"><script defer src="offload-model.js?rev=41863dcd"></script><script defer src="offload-app.js?rev=9808cccc"></script></head>
+<body><div class="reading-progress" id="readingProgress"></div>
+<aside class="sidebar" id="sidebar"><a class="val-back-portal" href="../index.html">← 返回 vLLM-Ascend 学习总门户</a><a class="brand" href="index.html"><span class="brand-mark"><i></i><i></i><i></i></span><span>Inference<span class="brand-sub">图解推理系统</span></span><b>WIKI</b></a><button class="search-trigger" data-search>搜索本章 <kbd>⌘ K</kbd></button><div class="nav-group-label">学习篇章</div><nav class="main-nav wiki-chapters" aria-label="学习篇章"><a class="wiki-chapter-link" data-nav-chapter="index" href="index.html"><span>调度、PD 与 KV</span></a><a class="wiki-chapter-link" data-nav-chapter="execution" href="execution.html"><span>从一轮调度到一次前向</span></a><a class="wiki-chapter-link" data-nav-chapter="model-layers" href="model-layers.html"><span>模型的一层：Attention、FFN 与 MoE</span></a><a class="wiki-chapter-link" data-nav-chapter="speculation" href="speculation.html"><span>投机解码：调度、元数据与流式时延</span></a><a class="wiki-chapter-link" data-nav-chapter="graph-mode" href="graph-mode.html"><span>图模式：捕获、回放与异步执行</span></a><a class="wiki-chapter-link" data-nav-chapter="load-balancing" href="load-balancing.html"><span>负载均衡：DPLB 与 EPLB</span></a><a class="wiki-chapter-link" data-nav-chapter="ep-communication" href="ep-communication.html"><span>EP 通信与计算重叠：算子选择与融合执行</span></a><a class="wiki-chapter-link" data-nav-chapter="context-parallel" href="context-parallel.html"><span>上下文并行：KV 分片与 Attention 归并</span></a><a class="wiki-chapter-link" data-nav-chapter="pd-disaggregation" href="pd-disaggregation.html"><span>PD 分离系统：请求交接与 KV 生命周期</span></a><a class="wiki-chapter-link" data-nav-chapter="kv-cache-layouts" href="kv-cache-layouts.html"><span>KV 缓存布局与递归状态</span></a><details class="wiki-chapter-current" data-nav-chapter="sparse-offload" open><summary aria-current="page"><span>稀疏 KV：Decode Offload 与 HiSparse</span></summary><nav class="main-nav chapter-nav" aria-label="本章目录"><a href="#offload-lab">TopK 缓存与地址实验室</a><a href="#sparse-offload-1">TopK 是 2048，为什么还要保存完整历史？</a><a href="#sparse-offload-2">一轮 Decode 的 TopK 解析与 KV 回填</a><a href="#sparse-offload-3">A3 如何在 CPU 上规划、在设备上搬运和计算？</a><a href="#sparse-offload-4">A5 的 Indexer + Manage 与 Copy + SFA</a><a href="#sparse-offload-5">A5 算子段的测量条件与结果</a><a href="#sparse-offload-6">HiSparse 的动态驻留与缓存分工</a><a href="#sparse-offload-7">Resident 页的写回、Unpin 与复用</a><a href="#sparse-offload-8">HiSparse 的 TopK 解析与逐层回填</a><a href="#sparse-offload-9">Ascend 适配与融合算子的接入边界</a><a href="#sparse-offload-10">采集 Decode Trace 时要对齐的事件</a><a href="#sparse-offload-11">实现边界与参考资料</a></nav></details><a class="wiki-chapter-link" data-nav-chapter="kv-pooling" href="kv-pooling.html"><span>KV 池化：单机混部与跨机 PD</span></a><a class="wiki-chapter-link" data-nav-chapter="quantization" href="quantization.html"><span>量化推理：位宽、尺度与算子执行</span></a><a class="wiki-chapter-link" data-nav-chapter="dbo" href="dbo.html"><span>微批次流水：两批 MoE 工作怎样重叠</span></a></nav></aside>
+<div class="page-shell"><header class="topbar"><button class="mobile-menu" id="menuToggle" aria-label="展开目录" aria-expanded="false">☰</button><div class="breadcrumb"><a class="val-crumb-home" href="../index.html">学习总门户</a><span>/</span><a href="index.html">推理系统</a><span>/</span><strong>稀疏 KV：Decode Offload 与 HiSparse</strong></div><a class="source-link" href="sparse-offload.md" download>下载本章 Markdown ↗</a></header>
+<main><header class="chapter-hero"><h1>稀疏 KV 卸载<br><span>与 HiSparse</span></h1><div class="hero-actions"><a class="primary-button" href="#offload-lab">解析一次 TopK →</a><a class="text-button" href="#sparse-offload-8">看 HiSparse 依赖泳道 ↓</a></div></header><div class="article-layout"><article class="chapter-article"><p>假设这一轮只用历史位置 5、9、13、20 来算 Attention。下一轮换了一组位置，被跳过的历史还得找得回来。设备没空间存下所有历史时，可以把完整的主 KV 放在主机内存（Host），每轮只把需要的数据搬到设备（Device）。这就是下面要看的 Decode Offload。<a class="inline-source" href="kv-cache-layouts.html">KV 缓存布局与递归状态</a></p>
+<p>DeepSeek-V3.2 用 Lightning Indexer 选位置，选出的清单称为 TopK。清单里的 13 是请求里的位置。要知道实际从哪儿读，还得先看设备上有没有这一行的有效副本。没有的话，先找到主机上的那一行，把它搬过来。跟着 13 走一遍，再看 HiSparse 怎样利用设备空闲的空间，让一部分历史继续留在卡上。</p>
+<blockquote class="chapter-scope"><p>本章用缓存算例解释取数与等待过程。图和泳道都是教学示意，横轴不表示实测时间。初版、A3、A5 和社区 HiSparse 各有自己的实现和接入条件。</p></blockquote>
+<p>为便于读图，本章把物理页展平成按 Token 排列的表：“一行 KV”表示一个历史位置保存的主 KV 向量，行号以这份向量为单位，不是字节地址。Host 和设备是两份存储，行号要分别计算。物理页（block/page）把多行放在一起分配，<code>block_size</code> 表示每页能容纳多少个历史位置。</p>
+<section class="lesson observed" id="sparse-offload-1" data-title="TopK 是 2048，为什么还要保存完整历史？"><h2>TopK 是 2048，为什么还要保存完整历史？</h2>
+<p>TopK 每轮都可能改变。即使本轮只读 2048 行，下一轮仍可能选中其他历史位置，因此主 KV 要保留完整历史。</p>
+<p>Decode Offload 初版把完整 Main MLA KV 放在 TP 组共享的 Host pool，把 Indexer 的完整 K/scale 缓存留在设备。设备还保留一个固定大小的主 KV 工作集：最近搬过且仍有效的行可以继续使用，不必每轮重搬。</p>
+<p>Main MLA KV 保存的是压缩向量（latent）与 RoPE 部分，不是普通 MHA 的完整 K、V 两份。源码中即使有 <code>k_cache</code>、<code>v_cache</code> 这样的变量名，也要按实际张量拆分理解。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/13026/files" target="_blank" rel="noopener">初版框架与张量组织</a></p>
+<figure class="diagram-figure technical-figure"><a class="diagram-expand" href="assets/offload-address-spaces.svg?rev=5009d7d5" target="_blank" rel="noopener" title="打开完整矢量图源（SVG）"><img width="1120" height="1120" src="assets/offload-address-spaces.svg?rev=5009d7d5" alt="Host 保留完整主 KV，设备保留索引与工作集；选中位置还要转换成实际读取位置" loading="lazy"></a><figcaption>Host 保留完整主 KV，设备保留索引与工作集；选中位置还要转换成实际读取位置<em>矢量图源（SVG）；点击查看完整图源；窄屏可横向滚动 ↗</em></figcaption></figure>
+<p>例如下面的 BF16 算例，每轮选中的 2048 行如果全部不在设备工作集中，每个 TP rank 在这一层为一行 query 搬回的主 KV 就有 2.25 MiB。命中越多，需要搬运的数据就越少。耗时还取决于小块复制的启动开销、地址准备和同步。</p>
+<details class="execution-source-details"><summary>容量复算：选中行、设备工作集与有效载荷</summary>
+<p>假设一层主 KV 的 latent 为 512 维、RoPE 为 64 维，均用 BF16，单行有效载荷为：</p>
+<pre class="source-code"><code>每行 Main MLA KV = (512 + 64) × 2 = 1152 B
+K = 2048，全部 miss：2048 × 1152 = 2.25 MiB
+C = 4096，Device 工作集：4096 × 1152 = 4.5 MiB</code></pre>
+<p><strong>2.25 MiB 是单个 TP rank 在一层中为一行 query 搬回的 KV 数据量</strong>，只计算未命中的 KV，未计入索引、描述符、对齐和其他缓冲。假设命中率为 80%，需要搬回的数据约为 0.45 MiB。小块复制仍有启动开销，时延还取决于地址准备和同步。</p>
+</details>
+<p>设备暂存空间还随 query 行数分配。MTP 会让一条请求带来多行 query，所以不能只用请求数乘上单行工作集容量。卸载后，完整 Host 历史与设备上的完整 Indexer 缓存仍随序列增长。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/13026/files" target="_blank" rel="noopener">分配与描述符实现</a></p>
+<details class="execution-source-details"><summary>暂存容量和搬运参数缓冲</summary>
+<p>最大 query 行数为 <code>R=min(max_num_batched_tokens, max_num_seqs×(1+num_speculative_tokens))</code>。因此 MTP 的容量预算需要按 R 计算，不能只按请求数乘 4.5 MiB。</p>
+<p>初版为每个缓存未命中的行（miss），分别生成 latent 和 RoPE 的源地址、目标地址及长度。最大参数缓冲为 <code>40×R×K+4 B</code>。常规规划分支会把整块最大容量缓冲送回设备；跨层 <code>skip_topk</code> 分支则复用描述符。</p>
+<p>复制参数与复制 KV 是两次不同的数据传输。不能只按本轮有效描述符数量估计实际参数传输。</p>
+</details>
+</section>
+<section class="lesson observed" id="sparse-offload-2" data-title="一轮 Decode 的 TopK 解析与 KV 回填"><h2>一轮 Decode 的 TopK 解析与 KV 回填</h2>
+<p>一轮 Decode 既要保存当前新算出的 KV，也要找到本层 Attention 选中的历史。PreAttention 先生成当前 Token 的 latent/RoPE，TP0 将它们写入共享 Host pool；Indexer 再根据设备上的索引历史给出本层 TopK。初版随后把选择结果交给 CPU 检查缓存。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/13026/files" target="_blank" rel="noopener">Attention 及 manager 调用链</a></p>
+<pre class="source-code"><code>设备 Indexer 选出 TopK
+  → 把 TopK、请求和前缀信息送到 CPU
+  → CPU 检查缓存，决定缺少的行放到哪里
+  → 把源地址、目标地址和长度送回设备
+  → TP 同步，确认当前新 KV 已写好
+  → 搬回缺少的 KV，并给出设备读取位置
+  → Sparse Attention 读取设备工作集</code></pre>
+<p>CPU 使用 LRU 管理工作集，也就是优先替换较久未用的内容。它先检查选中位置是否仍缓存在当前 query 行对应的工作集中；没命中时才选择可替换位置。对每个未命中的位置，CPU 还要查这条请求的块表，才能算出 Host 上的源地址。</p>
+<p>看一个缩小的例子：工作集有 6 行，本轮选 4 行。原内容为 <code>[2,5,9,11,18,21]</code>，按最近使用顺序，第 0 行最旧、第 5 行最新。请求没有改变，所有条目都属于稳定前缀。</p>
+<p>本轮选择 <code>[5,9,13,20]</code>。5、9 已在工作集第 1、2 行；13、20 没有命中，替换第 0、3 行。因此 Attention 按 <code>[1,2,0,3]</code> 读取，仍与原 TopK 一一对应。</p>
+<p>跟着逻辑位置 13 找源数据。每页 4 行，<code>13 ÷ 4 = 3 余 1</code>。页表第 3 项 <code>block_table[3]=5</code>，所以源数据在 Host 第 <code>5×4+1=21</code> 行。CPU 给它选的目的地是设备工作集第 0 行。等复制完成，Attention 去设备第 0 行读取。这一次读的是位置 13 的历史，经过了主机第 21 行和设备第 0 行。</p>
+<section class="offload-lab" id="offload-lab" aria-labelledby="offload-title">
+  <div class="offload-lab-head"><div><span class="eyebrow">KV 缓存示例</span><h3 id="offload-title">这轮选中的 KV，哪些需要搬回？</h3></div><label>缓存策略 <select id="offloadKind"><option value="lru">初版：CPU 管理工作集</option><option value="hisparse">HiSparse：先查驻留页，再查 Hot 缓存</option></select></label></div>
+  <p id="offloadSetup"></p>
+  <div class="offload-stages" role="group" aria-label="选择映射阶段"><button data-offload-phase="0" aria-pressed="true">1　选择历史位置</button><button data-offload-phase="1" aria-pressed="false">2　检查哪些已在设备</button><button data-offload-phase="2" aria-pressed="false">3　搬回后读取</button></div>
+  <div class="offload-counts" id="offloadCounts"></div>
+  <div class="offload-table-wrap"><table class="offload-table"><thead><tr><th>请求内位置</th><th>从哪里读取</th><th>Host 物理行</th><th>Attention 读取位置</th></tr></thead><tbody id="offloadRows"></tbody></table></div>
+  <p class="offload-explanation" id="offloadExplanation" aria-live="polite"></p>
+  <p class="offload-disclaimer">两个算例分别选 4 行和 8 行，每页均为 4 行，方便核对地址。演示不模拟异步 DMA、实际缓存容量、MTP 或耗时。</p>
+</section>
+
+<p><strong>试一试。</strong> 如果下一轮仍选 <code>[5,9,13,20]</code>，请求没变，这四个位置仍属于稳定前缀，且工作集没有被改动，需要从 Host 搬几行？</p>
+<details class="execution-source-details"><summary>核对答案</summary>
+<p>零行。上一轮搬回的 13、20 仍在工作集里，5、9 也在。Attention 可以用这四个位置在设备上的副本。接下来要检查的是，哪些情况下同一个逻辑位置的副本会失效。</p>
+</details>
+<h3>请求没变，命中的 KV 为什么仍会失效？</h3>
+<p>缓存命中还必须意味着内容没变。初版为每层、每条 query 行保存映射：这行换了请求，旧映射就清空。MTP 的临时后缀也可能被重写，即使逻辑位置相同，也不能复用上一次候选的 KV。</p>
+<p>源码用 <code>stable_prefix_len=actual_seq_len−当前 query span</code> 确定稳定前缀，并使工作集中位于该边界及之后的条目失效。否则“命中”会读到旧内容。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/13026/files" target="_blank" rel="noopener">请求归属与稳定前缀失效</a></p>
+<p>Graph 模式可以通过当前计算流上的 Host callback 执行 LRU，但仍要先得到 TopK，再规划、复制，最后运行 Attention。跨层 <code>skip_topk</code> 可以复用描述符并调整基址，省去部分索引准备；这本身不证明搬运已经与其他层计算重叠。</p>
+<h3>Prefill 按层换入完整历史</h3>
+<p>Prefill 和稀疏 Decode 需要的数据不同。按层卸载的 Prefill 会换入该层完整历史，用少量设备缓冲轮转；稀疏 Decode 只换入本轮选中的行。</p>
+<p>Prefill 一层通常有较多计算，可以尝试同时搬下一层。Decode 则要等本层刚生成的 TopK 才知道搬什么，不能直接套用相同的重叠安排。总体卸载方案分别设计这两部分。 <a class="inline-source" href="https://github.com/vllm-project/vllm/issues/48203" target="_blank" rel="noopener">Layerwise Prefill 与 sparse Decode 方案</a></p>
+<h3>PD 交接中主 KV 与 Indexer 的去向</h3>
+<p>初版正常卸载时，D 不保留完整的设备主 KV。因此 P→D 交接要把主 KV 送进 D 的 Host pool，同时让完整 Indexer 缓存在 D 的设备上可用。仅把传输目的指针由设备改成 Host，还不能说明交接完成：布局、交接信息、完成事件和缓存保留条件都要相互匹配。</p>
+<p>初版支持范围是 DSA/SFA、PD 分离的 Decode、TP 及对应 Runner 路径。<code>keep_device_kv_cache</code> 保留完整设备主 KV 的分支用于调试，不能用它证明正常卸载节省了多少设备容量。部署时还要按目标版本确认 P→D connector 的实际实现、布局和完成事件。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/13026" target="_blank" rel="noopener">初版支持边界</a></p>
+</section>
+<section class="lesson observed" id="sparse-offload-3" data-title="A3 如何在 CPU 上规划、在设备上搬运和计算？"><h2>A3 如何在 CPU 上规划、在设备上搬运和计算？</h2>
+<p>初版先把缺少的 KV 搬完，再单独运行稀疏 Attention（SFA）。A3 用同一个算子 <code>npu_fused_sparse_attention_overlap</code> 读取未命中的行、更新设备工作集并计算 Attention。算子内部按流水方式执行这些操作。</p>
+<p>这项融合没有取消 CPU 缓存管理。完整 KV 仍在共享 Host 内存，CPU 仍负责规划；设备算子接过规划结果，再取数据和计算。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/14957" target="_blank" rel="noopener">A3 融合实现</a></p>
+<p>TopK 等信息先送到 TP0 的 CPU。C++ planner 检查缓存并写出紧凑计划，放进可映射的 CPU membership 缓冲。设备算子按计划从共享 Host KV 读取缺少的行，填入 selection 缓冲；当前新 KV 则直接从计算结果写入 selection。这里的 selection 就是该路径供 Attention 读取的设备工作集。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/14957/files" target="_blank" rel="noopener">A3 实现与算子说明</a></p>
+<figure class="diagram-figure technical-figure"><a class="diagram-expand" href="assets/offload-a3-streams.svg?rev=298f3da2" target="_blank" rel="noopener" title="打开完整矢量图源（SVG）"><img width="1120" height="1080" src="assets/offload-a3-streams.svg?rev=298f3da2" alt="A3 graph decode 的计划侧流、新 KV 写回侧流、Host planner 与 TP 计算流依赖；横轴不代表实测时长" loading="lazy"></a><figcaption>A3 graph decode 的计划侧流、新 KV 写回侧流、Host planner 与 TP 计算流依赖；横轴不代表实测时长<em>矢量图源（SVG）；点击查看完整图源；窄屏可横向滚动 ↗</em></figcaption></figure>
+<p>图中展示的是启用 fused overlap 的 Decode 分支。该分支使用已捕获的图，本轮不含 Prefill。TP0 把“新 KV 写回 Host”和“准备取数计划”放在不同侧流。计划侧流先等 TopK，再传到 CPU 规划，将当前 KV 写入位置传回设备，并在 TP 组内广播计划信息。</p>
+<p>计算流拿到计划后，先写入当前 KV，再执行融合算子。TP0 返回前仍要等新 KV 写回 Host 完成。eager 的同步安排不同，不能套用这张图。</p>
+<p>图中的广播只传计划信息，并帮助各 rank 确认数据已可见，不是把完整 KV 在 TP ranks 间做 All-to-All。各 rank 共用 Host KV 视图，但各有自己的设备计算和 selection 缓冲。</p>
+<p>现有材料没有可复用的 A3 实测 Trace。这张图只说明哪些步骤可以并行、哪些步骤必须等待，不表示已隐藏了多少时间。</p>
+</section>
+<section class="lesson observed" id="sparse-offload-4" data-title="A5 的 Indexer + Manage 与 Copy + SFA"><h2>A5 的 Indexer + Manage 与 Copy + SFA</h2>
+<p>A5 尝试把两处工作分别融合。第一处是 Lightning Indexer + Manage：设备选出 TopK 后，继续检查命中、分配缓存位置并生成复制计划。第二处是 Copy + SFA：按计划搬运 C8 主 KV，并计算 Attention。</p>
+<p>这两项仍是待合入的独立算子，框架与整模型接入尚未完成，不能把图理解成已经可直接运行的整条路径。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18383" target="_blank" rel="noopener">Indexer + Manage 实现</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18490" target="_blank" rel="noopener">Copy + SFA 实现</a></p>
+<figure class="diagram-figure technical-figure"><a class="diagram-expand" href="assets/offload-a5-fusion.svg?rev=e1be0998" target="_blank" rel="noopener" title="打开完整矢量图源（SVG）"><img width="1120" height="1320" src="assets/offload-a5-fusion.svg?rev=e1be0998" alt="A5 的两个独立算子分别负责缓存规划和搬运计算。图中展示每路 query 的 TopK、同一请求需搬回的行，以及 Copy-SFA 的两条执行分支。框架接入仍待完成。" loading="lazy"></a><figcaption>A5 的两个独立算子分别负责缓存规划和搬运计算。图中展示每路 query 的 TopK、同一请求需搬回的行，以及 Copy-SFA 的两条执行分支。框架接入仍待完成。<em>矢量图源（SVG）；点击查看完整图源；窄屏可横向滚动 ↗</em></figcaption></figure>
+<h3>逐 query 的 TopK 与请求级搬运计划</h3>
+<p>MTP 会让一条请求有多路 query，每路有自己的 TopK。同一历史位置可能被多路同时选中：Attention 要保留各路的选择顺序，复制时却只需搬一次。</p>
+<details class="execution-source-details"><summary>接口对照：每路 Attention 索引与每请求复制计划</summary>
+<div class="comparison-table"><table><thead><tr><th>元数据</th><th>含义</th><th>交给哪一步使用</th></tr></thead><tbody>
+<tr><td><code>cache_slots_pool</code></td><td>记录已缓存的源 token 与 HBM 槽位的对应关系，供后续步骤复用</td><td>后续步骤的缓存管理</td></tr>
+<tr><td><code>topk_src_ids / topk_dst_slots</code></td><td>每路 query 选中的源 token 编号及目标槽位</td><td>每路 Attention</td></tr>
+<tr><td><code>topk_miss_counts</code></td><td>每路 TopK 列表开头连续未命中的项数</td><td>本路 query 读取 KV</td></tr>
+<tr><td><code>miss_src_ids / miss_dst_slots / miss_counts</code></td><td>每条请求的复制计划。稳态时合并各路 query 未命中的行并去重，首次卸载时按计划填充前缀缓存</td><td>复制 KV</td></tr>
+</tbody></table></div>
+</details>
+<p>稳态时，两路 query 如果分别缺 <code>[10,14]</code> 和 <code>[14,18]</code>，合并去重后只需搬 <code>[10,14,18]</code> 三行，这就是请求级 miss union。两路 Attention 仍各自引用需要的行。</p>
+<p>首次进入卸载则不同。<code>request_state=-2</code> 会生成 C 行前缀初填计划，可能包含本轮 TopK 之外的行。因此实际复制不能始终按“本轮缺几行”理解。LI+Manage 只生成映射和计划，KV 由下游复制；上面的三行是教学算例。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18383/files" target="_blank" rel="noopener">LI+Manage 的算子接口</a></p>
+<h3>Copy + SFA 如何按每个请求的搬运量选择分支？</h3>
+<p>Copy-SFA 根据本批每个请求的计划复制行数选择执行分支。所有请求都不超过 512 行时，Attention 取数时直接读取 DRAM 中缺少的行，参与计算后写入 HBM，供以后复用。</p>
+<p>只要有一个请求超过 512 行，就先完成请求级 Scatter Copy，等各核同步后再做 SFA。两个分支都在同一个 MIX kernel 内，设备可以直接读取计数并选择分支，无需把计数传回 CPU。稳态时，判断的计数对应去重后的 miss union。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18490/files" target="_blank" rel="noopener">Copy-SFA 算子实现</a></p>
+<p>比较 512 这个阈值时，每个请求单独计数。首次卸载取初填计划的行数，稳态取各路 query 合并去重后的未命中行数。</p>
+<details class="execution-source-details"><summary>C8 行宽与 DRAM 输入类型</summary>
+<p>C8 有效行宽为 <code>512×FP8 + 64×BF16 + 4×FP32 = 656 B</code>，内部缓冲对齐后为 672 B，两个数的口径不同。测试用带 DRAM backing 的 NPU tensor 表示 <code>dram_kv_bytes</code>，不能直接接普通 CPU tensor。</p>
+</details>
+<h3>Tail 的存放与可见范围</h3>
+<p>请求末尾还在变化的一段 KV 称为 tail。LI+Manage 把连续 tail 放在前缀缓存预算之后，由上层写入和维护；它不进入持久 prefix pool，也不进入 miss-copy plan。Copy-SFA 则必须明确能读到哪些 tail 位置。</p>
+<p>要把两项 PR 接入同一个框架，除了核对每个请求的 miss 张量维度，还要确认上层写入 tail 的位置都在 Copy-SFA 的可读范围内。</p>
+<p>LI+Manage 源码已经按 tail 长度安排连续位置，但部分说明仍保留旧的固定 256 与取模规则。接入时要核对配对源码，不能沿用旧说明来决定 tail 写到哪里、Attention 能读哪些位置。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18383/files" target="_blank" rel="noopener">LI+Manage 的当前改动</a></p>
+</section>
+<section class="lesson observed" id="sparse-offload-5" data-title="A5 算子段的测量条件与结果"><h2>A5 算子段的测量条件与结果</h2>
+<p>把复制与 Attention 合到一个算子里，并不保证每种负载都会更快。Copy-SFA 作者报告了下面两组对照，条件相同：950、MTP3、上下文 65536、cache budget 12288。</p>
+<div class="comparison-table"><table><thead><tr><th>每请求 miss</th><th>Batch</th><th>Split Copy+SFA</th><th>Fused Copy+SFA</th><th>Split / Fused</th></tr></thead><tbody>
+<tr><td>100</td><td>1</td><td>79.629 µs</td><td>86.070 µs</td><td>约 0.925×</td></tr>
+<tr><td>100</td><td>32</td><td>421.410 µs</td><td>352.642 µs</td><td>约 1.195×</td></tr>
+</tbody></table></div>
+<p>这是 PR 作者的算子段测量，不是本项目实测。batch=1 的这一项融合后更慢，batch=32 的这一项更快。结果只覆盖被测 Copy/SFA 内核，不能换算成整模型、TPOT 或服务吞吐收益。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18490" target="_blank" rel="noopener">原始性能表与条件</a></p>
+<p>LI+Manage 的说明还把“融合总时延减 LI 时延”列为管理开销。这个差值可以为负，但不表示 CPU 或 NPU 管理任务花了负时间。比较时应保留 batch、MTP query 数、精度、命中情况、计时起止，以及是否计入缓冲恢复。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18383/files" target="_blank" rel="noopener">LI+Manage 测量说明</a></p>
+<p>卸载可以让设备装下更多请求，同时也可能增加单请求等待搬运的时间。容量扩大与时延下降要分别验证，最终吞吐还受并发、调度和其他模型层影响。没有整模型或服务端测量时，结论止于被测算子段。</p>
+</section>
+<section class="lesson observed" id="sparse-offload-6" data-title="HiSparse 的动态驻留与缓存分工"><h2>HiSparse 的动态驻留与缓存分工</h2>
+<p>前面的卸载路线固定把完整主 KV 放在 Host，设备只留 Indexer 和工作集。即使低负载时 HBM 还有空间，请求也仍走这条取数路径；Prefill 与 Decode 的主 KV 也缺少统一的驻留管理。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/issues/19293" target="_blank" rel="noopener">问题与适配动机</a></p>
+<p>HiSparse 允许根据容量决定主 KV 放在哪里。设备空间充足时，主 KV 页可以继续留在设备；压力增大时，先保证 Host 副本安全，再让部分设备页可被回收。</p>
+<p>完整历史仍要保留，但“某页属于这条请求”和“这一刻它还在设备上”由不同信息记录。下面四个名字分别表示这套管理中的缓存用途。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/docs/design/hisparse.md" target="_blank" rel="noopener">社区 HiSparse 设计</a></p>
+<div class="comparison-table"><table><thead><tr><th>名称</th><th>保存什么</th><th>由谁管理</th></tr></thead><tbody>
+<tr><td>Source</td><td>主 KV 的完整历史，以及每个前缀对应的 Host 块</td><td>独立 CPU block pool 与 Source 管理</td></tr>
+<tr><td>Resident</td><td>Device 上仍然存在的主 KV 页</td><td>Resident 管理与 Coordinator</td></tr>
+<tr><td>Hot</td><td>每请求的 Device 热行区域，接收选中但不驻留的行</td><td>Hot 管理与设备 resolver</td></tr>
+<tr><td>Index</td><td>Indexer 的历史 K cache</td><td>普通 Device KV group 的对应职责</td></tr>
+</tbody></table></div>
+<p>设备侧的 Resident、Hot、Index 由 HMA 管理容量；Host 上 Source 的 CPU 块池独立管理。所以不能说所有缓存都由 HMA 持有。Indexer 的完整历史也仍在设备上，HiSparse 没有同时提供它的卸载机制。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/docs/design/hisparse.md" target="_blank" rel="noopener">社区设计与管理边界</a></p>
+</section>
+<section class="lesson observed" id="sparse-offload-7" data-title="Resident 页的写回、Unpin 与复用"><h2>Resident 页的写回、Unpin 与复用</h2>
+<figure class="diagram-figure technical-figure"><a class="diagram-expand" href="assets/hisparse-page-lifecycle.svg?rev=527dd835" target="_blank" rel="noopener" title="打开完整矢量图源（SVG）"><img width="1120" height="936" src="assets/hisparse-page-lifecycle.svg?rev=527dd835" alt="HiSparse 四类缓存与 Resident 页生命周期：Host 安全副本完成后才可 unpin，实际复用后才失去驻留" loading="lazy"></a><figcaption>HiSparse 四类缓存与 Resident 页生命周期：Host 安全副本完成后才可 unpin，实际复用后才失去驻留<em>矢量图源（SVG）；点击查看完整图源；窄屏可横向滚动 ↗</em></figcaption></figure>
+<p>刚写好的 Resident 页包含最新 KV，Host 副本尚未完成，状态叫 dirty。复制到 Host 完成后变为 clean，但设备上的页仍然存在。</p>
+<p>只有容量策略允许，Coordinator 才对已封存（sealed）且有安全副本的页解除分配引用，这一步叫 unpin，表示块池可以把它分给别的用途。<strong>unpin 不会立刻抹掉内容：只要物理块还没实际复用，旧 KV 仍可读取。</strong> <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/coordinator.py" target="_blank" rel="noopener">Coordinator 与页状态</a></p>
+<p>假设一页已写回 Host，也已经 unpin。下一轮如果仍选中这一页，且设备那块空间还未实际复用，Attention 可以继续读取设备上的 Resident。等块池把它分给其他用途，旧页的驻留记录就要删除。之后再选中这页时，resolver 会继续查 Hot，缺少有效副本时才从 Host 搬回。</p>
+<p>这一清理发生在 <code>_on_block_reused()</code> 中，具体由 <code>_lose_page()</code> 删除记录。</p>
+<p>社区实现会保留末尾仍可能变化的两页 KV（active tail）。回收其余页时，除了检查剩余容量，还要考虑 Hot 需要的空间和请求准入条件。成功分配 Hot 后，才可以解除已封存且已完成写回的 Resident 页的分配引用。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/coordinator.py" target="_blank" rel="noopener">分配、转换与尾页约束</a></p>
+<details class="execution-source-details"><summary>回收阈值与驻留变化的源码接口</summary>
+<p>本章引用的实现使用 <code>watermark=max(hot_cost, num_blocks//10)</code>，同时考虑 admission window。常量和条件应随实际运行版本核对。</p>
+<p>哪些页仍在设备上，称为 residency。它的变化和普通块表追加分开传递：<code>take_residency_updates()</code> 取出 <code>SparseKVResidencyUpdate(pages, block_ids)</code>，原块表仍只追加，不重写已有条目。早期 RFC 的字段表不能直接当作这一实现的接口。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/types.py" target="_blank" rel="noopener">Residency 更新结构</a></p>
+</details>
+<h3>D 侧导入目标：Resident 或 Host</h3>
+<p>PD 交接时，D 先决定收到的完整前缀放在哪里。社区 HiSparse 的 NIXL 方案中，设备池装得下就直接写 Resident；装不下时，如果 Host Source 容量和设备固定工作集空间足够，可以选择 Host。</p>
+<p>选择 Host 后，数据先经过 D 的有限设备暂存池，再拷入已注册 Host 内存；马上要用的页还会写到相应 Resident。准入重试保留原先选择，进入 Decode 后两条路径都由同一个 resolver 查找数据。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/docs/design/hisparse.md#L149-L161" target="_blank" rel="noopener">NIXL 导入路径设计</a></p>
+<p>Host 导入没有结束前，Coordinator 记录它仍在进行。只有连接器成功完成，才标记已导入的完整页，并安排末页恢复。Indexer 历史仍由 NIXL 交接到设备组。</p>
+<p>这里是社区设计与源码行为。本项目 A5 Mooncake 实验使用普通 FullAttention，只实测了设备到设备交接，不能代替这条 Host 导入路径的验证。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/coordinator.py#L539-L565" target="_blank" rel="noopener">Host 导入的完成处理</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/docs/design/hisparse.md#L163-L175" target="_blank" rel="noopener">Indexer 的 NIXL 去向</a> · <a class="inline-source" href="pd-disaggregation.html">PD 分离系统与 KV 生命周期</a></p>
+<details class="execution-source-details"><summary>Host 导入完成的函数</summary>
+<p>在途导入保存在 <code>_pending_imports</code>。连接器结束后，<code>finish_host_import()</code> 调用 <code>complete_host_import()</code> 标记完成整页，并处理末页恢复。</p>
+</details>
+</section>
+<section class="lesson observed" id="sparse-offload-8" data-title="HiSparse 的 TopK 解析与逐层回填"><h2>HiSparse 的 TopK 解析与逐层回填</h2>
+<p>CPU 上的 Coordinator 决定页何时保留、写回和回收；每轮 TopK 到实际地址的转换，则由设备上的 resolver 完成。resolver 就是按缓存映射查找每个选中位置的那一步，不需要每个 Token 都把 TopK 回传 CPU。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/docs/design/hisparse.md" target="_blank" rel="noopener">运行时设计</a></p>
+<p>查找顺序是：先看该页是否仍在 Resident，再看该行是否已在 Hot；两处都没有，才从 Host Source 搬回。resolver 生成要复制的行与目标位置，由 gather 执行搬运，再把设备地址按原 TopK 顺序交给 Attention。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/attention/backends/mla/index_group.py" target="_blank" rel="noopener">Index Group</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/runtime.py" target="_blank" rel="noopener">Runtime</a></p>
+<details class="execution-source-details"><summary>TopK 查找与回填的调用入口</summary>
+<p>调用从 <code>HiSparseMLAIndexGroup.convert_logical_to_physical_topk()</code> 经 <code>HiSparseCacheHandle.swap_in()</code>、<code>HiSparseRuntime.swap_in()</code>，到达 <code>_resolve_and_stage_group()</code>。resolver 把需要从 Source 搬回的行及其目标位置整理成紧凑的复制计划。</p>
+</details>
+<figure class="diagram-figure technical-figure"><a class="diagram-expand" href="assets/hisparse-streams.svg?rev=b710c0b0" target="_blank" rel="noopener" title="打开完整矢量图源（SVG）"><img width="1120" height="900" src="assets/hisparse-streams.svg?rev=b710c0b0" alt="HiSparse 的 leader/follower 共享索引：本层 gather 后才能 Attention，同时允许后续层预取；Host Source 是内存而非执行线程" loading="lazy"></a><figcaption>HiSparse 的 leader/follower 共享索引：本层 gather 后才能 Attention，同时允许后续层预取；Host Source 是内存而非执行线程<em>矢量图源（SVG）；点击查看完整图源；窄屏可横向滚动 ↗</em></figcaption></figure>
+<p>多层可以共用同一组索引。产生索引的层称为 leader，沿用索引的后续层称为 follower。复制流先等 TopK 生成，再解析地址，依次为 leader 和 follower 搬 KV，每搬好一层就记录该层的完成事件。</p>
+<p>计算流只在使用某层 KV 前等待该层的事件。因此，本层必须先查地址、搬数据、再算 Attention，但这不等于整轮没有重叠：搬后续层的 KV 可以与前一层计算同时进行。各层共用索引，不共用 KV 内容。</p>
+<h3>Attention 索引与 gather 计划的张量形状</h3>
+<p>播放器中的 HiSparse 例子有 23 行历史，每页 4 行。看选中的逻辑位置 10：它不在 Resident，也不在 Hot，需要从 Source 搬回。查 Source 块表得到 Host 第 <code>8×4+2=34</code> 行，resolver 为它安排设备第 101 行。</p>
+<p>本轮八个选择中，五个直接读 Resident，一个命中 Hot，只有位置 10、14 两行需要搬回。Attention 仍按原选择顺序读取，不按数据来源重新排序。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/runtime.py#L942-L1012" target="_blank" rel="noopener">Runtime 的 resolver 参数</a></p>
+<details class="execution-source-details"><summary>复算八个 TopK 的地址与输出张量</summary>
+<p>Source 块表为 <code>[7,3,8,5,9,6]</code>。Resident 逻辑页 0、4、5 分别位于物理块 7、2、9，Hot 已保存逻辑位置 6，对应设备位置 100。TopK 为 <code>[1,2,6,10,14,17,20,21]</code>。位置 10 从 Host 行 34 搬到 101，位置 14 从 Host 行 22 搬到 102，最终 Attention 读取 <code>[29,30,100,101,102,9,36,37]</code>。</p>
+<p>本例中，Attention 缓存的块轴步幅等于每页的行数，因此设备物理行号可以直接作为 Attention 索引。实际运行时，resolver 还要读取 Attention 缓存的块轴步幅。</p>
+<p>共享 index group 预分配下面的输出缓冲，均用 <code>int32</code>。设调用中有 <code>R</code> 条 query row、TopK 宽度为 <code>K</code>，runtime 从共享缓冲截取对应的 <code>R</code> 行。</p>
+<div class="comparison-table"><table><thead><tr><th>字段</th><th>本轮形状</th><th>本例内容及用途</th></tr></thead><tbody>
+<tr><td><code>physical_topk_indices</code></td><td><code>[R,K]</code></td><td>8 个设备索引按 TopK 原顺序交给 Attention</td></tr>
+<tr><td><code>valid_topk_counts</code></td><td><code>[R]</code></td><td>需要计数的后端可取 8，用于区分有效索引与填充</td></tr>
+<tr><td><code>swap_host_physical_rows</code>、<code>swap_device_physical_rows</code></td><td>各 <code>[R,K]</code></td><td>gather 读取两个有效配对，34→101 与 22→102</td></tr>
+<tr><td><code>swap_counts</code></td><td><code>[R]</code></td><td>2，限定这行计划的有效配对数</td></tr>
+</tbody></table></div>
+<p>计划张量按最大宽度分配，gather 只读取计数范围内的有效配对。同一请求的多条 query 会共同保护本步选中的行；选中相同 Source miss 时，可以共用一个回填位置，Attention 仍各自保留引用。</p>
+<p>follower 复用同一组索引和复制计划，但每层搬的是自己在 Host 上的 KV，并各自记录完成事件。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/runtime.py#L648-L662" target="_blank" rel="noopener">共享缓冲的形状与 dtype</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/runtime.py#L1014-L1073" target="_blank" rel="noopener">gather 与逐层事件</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/docs/design/hisparse.md" target="_blank" rel="noopener">多 query 约束</a></p>
+</details>
+</section>
+<section class="lesson observed" id="sparse-offload-9" data-title="Ascend 适配与融合算子的接入边界"><h2>Ascend 适配与融合算子的接入边界</h2>
+<p>移植到 Ascend，首先要让这套流程能使用目标设备的内存注册、缓存算子、格式视图、进程间事件和 DMA。Scheduler、Coordinator 以及 KV 的归属和回收策略可以继续沿用社区实现。</p>
+<p>社区已合入平台后端接口：<code>Platform.get_hisparse_backend_cls()</code> 选择后端，<code>HiSparseBackend</code> 提供上述设备相关能力。 <a class="inline-source" href="https://github.com/vllm-project/vllm/blob/70cb50da/vllm/v1/hisparse/backend.py" target="_blank" rel="noopener">后端抽象源码</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm/pull/62592" target="_blank" rel="noopener">平台抽象合入记录</a></p>
+<p>文奇的 Ascend 初版适配先保留社区流程，替换设备相关算子。地址查找与搬运仍分开，Attention 仍先调用 <code>swap_in()</code> 请求换入数据，再进行计算。打包的 KV 还要转换成 CANN SFA 所需的 latent/RoPE 视图，同时保留原索引顺序和重复项。</p>
+<p>这种接法先复用社区管理和 Host→Device 搬运，便于逐层检查正确性。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/19109" target="_blank" rel="noopener">Ascend 适配实现</a></p>
+<p>仍在评审的适配包含 A5 C8 优化配置与兼容性检查，本项目尚未运行该组合。验证时要使用各 PR 指定的 Core 版本、设备和图模式。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/blob/b32088ea/vllm_ascend/distributed/kv_transfer/hisparse/backend.py#L18-L74" target="_blank" rel="noopener">Ascend workspace 和 Host pool</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/19109" target="_blank" rel="noopener">当前适配与限制</a> · <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/20926" target="_blank" rel="noopener">后端基础 PR</a></p>
+<details class="execution-source-details"><summary>Ascend 工作区、Host pool 与部署限制</summary>
+<p>所查较新后端由 leader 分配 resolver workspace，follower 从 leader 的 cache ops 取得同一份工作区，因此绑定顺序必须先有 leader。该后端为每个 TP rank 使用独立 Host pool，并关闭共享 Host pool 能力。</p>
+<p>另有独立的后端基础 PR，包含实验性部署配置；不能把不同 PR 的能力直接合成一种可用配置。</p>
+</details>
+<h3>连续前缀边界，为什么不能直接替代 Resident 页表？</h3>
+<p>A5 的 LI+Manage / Copy-SFA 用一个连续边界区分 Host 历史前缀和设备 tail。但 HiSparse 的设备页可以不连续：页 0 还在，页 1、2、3 已被复用，页 4、5 又作为 tail 保留。仅凭前缀长度无法判断哪些中间页仍然驻留。</p>
+<p>要接入这条融合路线，算子必须识别页级 Resident 映射，对每个 TopK 先查 Resident，再查 Hot，最后才从 Source 取。连续 tail 的快捷处理仍可保留，却不能代替中间离散页的判断。这项融合适配仍处于设计阶段。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/issues/19293" target="_blank" rel="noopener">融合适配提议</a></p>
+<details class="execution-source-details"><summary>接入检查：已有社区流程与后续融合改动</summary>
+<div class="comparison-table"><table><thead><tr><th>要核对的事项</th><th>初版适配沿用的社区机制</th><th>融合适配需要确认的问题</th></tr></thead><tbody>
+<tr><td>页的归属与回收</td><td>复用 Source/Resident/Hot 与 Coordinator</td><td>设备看到的 residency 更新与复用失效一致</td></tr>
+<tr><td>TopK 解析</td><td>resolver 产生物理索引与 compact plan</td><td>LI+Manage 是否接收离散 Resident 页表</td></tr>
+<tr><td>miss 数据就绪</td><td>每层 gather 完成后记录就绪事件</td><td>融合算子如何从 Source、Hot、Resident 取数，何时报告完成</td></tr>
+<tr><td>Prefill 历史</td><td>Runtime 的历史 staging 路径</td><td>怎样把 Prefill 所缺的历史从 Host 复制到设备。Decode 的 TopK 只覆盖本轮选中的位置</td></tr>
+<tr><td>MTP 与 tail</td><td>社区请求、有效范围和索引组流程</td><td>union 保护、临时后缀失效、tail 槽范围及回滚</td></tr>
+</tbody></table></div>
+</details>
+<p>用融合算子替换 <code>gather()</code> 时，需要逐项核对源地址和目标地址，并确定 Attention 何时可以读取、缓存何时可以回收。Prefill 还要读取历史 chunk，所需数据与 Decode TopK 不同；原来只面向 PD 分离 Decode 的实现，必须补上这部分。 <a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/issues/19293" target="_blank" rel="noopener">融合与 Prefill 适配提议</a></p>
+</section>
+<section class="lesson observed" id="sparse-offload-10" data-title="采集 Decode Trace 时要对齐的事件"><h2>采集 Decode Trace 时要对齐的事件</h2>
+<p>本章泳道只说明先后关系。要判断是否缩短一轮 Decode，比较时应固定模型、上下文、batch、MTP、精度、缓存命中和执行模式。采集至少要看清：何时选出历史，何时知道地址，何时搬完，以及 Attention 等待了多久。</p>
+<details class="execution-source-details"><summary>各路线需要关联的具体事件</summary>
+<ul class="chapter-list">
+<li>初版：Indexer 完成、TopK D2H、CPU LRU callback、描述符 H2D、miss copy、SFA；TP0 新 KV D2H 与 TP 同步另外标出。</li>
+<li>A3：计划侧流、新 KV 写回侧流、Host planner、scatter 当前 KV、融合算子、最终 writeback wait。能看到两个侧流，不代表两段都离开了关键路径。</li>
+<li>A5：LI+Manage、请求级 copy plan 计数、融合 copy-SFA 的分支、当前 tail 写入。区分首次初填与稳态 miss union，不能用每路 miss 代替请求级计划解释阈值。</li>
+<li>HiSparse：residency 更新、resolver、各层 gather-ready、compute wait、Source miss；同时记下 Resident/Hot 命中以及 unpin 与实际 reuse 的时点。</li>
+</ul>
+</details>
+<p>按 TP rank 记录相关执行流，检查哪项工作还没完成、哪项工作因此等待。例如后续层已提前搬运，但本层 SFA 仍在等数据，重叠收益可能发生在其他层。复制字节变少而等待未缩短时，还要检查地址准备、小块搬运、同步和算子内部选择。</p>
+<p>报告时分开列算子段、单轮模型耗时、TPOT 和稳态吞吐。Decode Offload 已提供一条节省设备主 KV 容量的路径，社区 HiSparse 则进一步统一管理并按需保留设备页。是否采用融合实现，仍取决于配对实现的正确性和同条件测量。</p>
+</section>
+<section class="lesson observed" id="sparse-offload-11" data-title="实现边界与参考资料"><h2>实现边界与参考资料</h2>
+<p>下表供对照代码和部署时查阅。下表的公开状态核查日期为 <strong>2026-11-12</strong>。社区 HiSparse 机制按平台抽象合入点说明，Ascend 适配引用各自的公开 PR 或源码快照。</p>
+<details class="execution-source-details"><summary>展开实现状态与社区资料</summary>
+<div class="comparison-table"><table><thead><tr><th>材料</th><th>负责什么</th><th>公开状态</th></tr></thead><tbody>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm/issues/48203" target="_blank" rel="noopener">RFC #48203</a></td><td>Layerwise Prefill 与 sparse Decode 的总体方案</td><td>讨论中</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/13026" target="_blank" rel="noopener">Ascend #13026</a></td><td>Host 主 KV、Device 工作集、CPU LRU 与 SFA 接入</td><td>已合入</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/14957" target="_blank" rel="noopener">Ascend #14957</a></td><td>A3 fused sparse attention overlap 与框架接入</td><td>已合入</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18383" target="_blank" rel="noopener">Ascend #18383</a></td><td>A5 量化 Lightning Indexer + cache manage</td><td>未合入，独立算子</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/18490" target="_blank" rel="noopener">Ascend #18490</a></td><td>A5 C8 miss copy + Sparse Flash Attention</td><td>未合入，独立算子</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm/pull/62592" target="_blank" rel="noopener">vLLM #62592</a></td><td>HiSparse 平台后端接口，供 Ascend 等平台实现设备相关操作</td><td>已合入</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/19109" target="_blank" rel="noopener">Ascend #19109</a></td><td>Ascend HiSparse 后端与 Attention 适配</td><td>未合入，配对与验证仍在推进</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/pull/20926" target="_blank" rel="noopener">Ascend #20926</a></td><td>Ascend HiSparse 后端基础与实验性配置</td><td>未合入</td></tr>
+<tr><td><a class="inline-source" href="https://github.com/vllm-project/vllm-ascend/issues/19293" target="_blank" rel="noopener">Ascend RFC #19293</a></td><td>复用社区管理、接入已有融合算子的后续设计</td><td>讨论中</td></tr>
+</tbody></table></div>
+<p>总体方案包括逐层卸载的 Prefill 和稀疏 Decode。Ascend 初版框架实现了其中的稀疏 Decode，主要用于 PD 分离的 D 节点。A3 的融合实现和社区 HiSparse 各有独立的实现记录。</p>
+<p>初版框架 PR 自身没有引入完整 P→D connector，其 guide 中的连接器名称也不能在该合入点找到对应实现，不能将其中的启动示例视作已核验命令。部署前仍需在目标版本中核对实际使用的连接器。</p>
+</details>
+</section><nav class="chapter-next" aria-label="继续阅读"><a href="index.html#downloads">← 按问题选章节</a><a href="kv-pooling.html">继续：KV 池化与跨机 PD →</a></nav><a class="download-source" href="../index.html">← 返回 vLLM-Ascend 学习总门户（模块 · Wiki · PR 实战）</a></article><aside class="page-toc"><span>本章目录</span><a href="#offload-lab">TopK 缓存与地址实验室</a><a href="#sparse-offload-1">TopK 是 2048，为什么还要保存完整历史？</a><a href="#sparse-offload-2">一轮 Decode 的 TopK 解析与 KV 回填</a><a href="#sparse-offload-3">A3 如何在 CPU 上规划、在设备上搬运和计算？</a><a href="#sparse-offload-4">A5 的 Indexer + Manage 与 Copy + SFA</a><a href="#sparse-offload-5">A5 算子段的测量条件与结果</a><a href="#sparse-offload-6">HiSparse 的动态驻留与缓存分工</a><a href="#sparse-offload-7">Resident 页的写回、Unpin 与复用</a><a href="#sparse-offload-8">HiSparse 的 TopK 解析与逐层回填</a><a href="#sparse-offload-9">Ascend 适配与融合算子的接入边界</a><a href="#sparse-offload-10">采集 Decode Trace 时要对齐的事件</a><a href="#sparse-offload-11">实现边界与参考资料</a></aside></div></main></div>
+<dialog id="searchDialog"><div class="search-dialog-input"><input id="searchInput" type="search" aria-label="搜索本章知识点" placeholder="搜索本章内容"><button id="closeSearch" aria-label="关闭搜索">Esc</button></div><div id="searchResults" class="search-results"></div></dialog></body></html>

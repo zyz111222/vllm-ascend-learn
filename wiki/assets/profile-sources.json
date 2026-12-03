@@ -1,0 +1,94 @@
+{
+  "repository": "https://github.com/Tflowers-0129/module-all-in-one-business-workshop",
+  "snapshot": "24fec978f8d7f19a6e8ddc34d8450681cb59794b",
+  "downloaded_on": "2026-11-01",
+  "timezone": "Asia/Shanghai",
+  "date_note": "以下为 Git 提交上传时间，不表示采集日期。源仓库为私有；站内采用的图片已本地保存，浏览本站不依赖源仓库访问权限。",
+  "files": [
+    {
+      "source_name": "NDNZ例子.png",
+      "git_blob_sha": "fcb8580b6e10cc99a15ce14942c08238a791468b",
+      "source_url": "https://github.com/Tflowers-0129/module-all-in-one-business-workshop/blob/24fec978f8d7f19a6e8ddc34d8450681cb59794b/NDNZ%E4%BE%8B%E5%AD%90.png",
+      "uploaded_at": "2026-11-01T13:29:30Z",
+      "bytes": 33458,
+      "asset": "assets/profile-layout-ndnz.webp",
+      "handling": "original-res-webp-q80",
+      "observation": "可见 ND 到 FRACTAL_NZ 的格式转换及相邻 MatMul；没有对应后测。"
+    },
+    {
+      "source_name": "kvc余量查看.png",
+      "git_blob_sha": "495025ffce9e34a2cd5db9be1c29cca1675f6461",
+      "source_url": "https://github.com/Tflowers-0129/module-all-in-one-business-workshop/blob/24fec978f8d7f19a6e8ddc34d8450681cb59794b/kvc%E4%BD%99%E9%87%8F%E6%9F%A5%E7%9C%8B.png",
+      "uploaded_at": "2026-11-01T13:25:49Z",
+      "bytes": 30030,
+      "asset": "assets/profile-kv-capacity.webp",
+      "handling": "original-res-webp-q80",
+      "observation": "启动规划容量及长度假设下的并发估算，非实时剩余容量。"
+    },
+    {
+      "source_name": "draft-model-graph-mode-fixed.png",
+      "git_blob_sha": "8798974ca6ee1c547bfcd734535791fbe3cc771c",
+      "source_url": "https://github.com/Tflowers-0129/module-all-in-one-business-workshop/blob/37f0a3e7c84c349669c71db7908905ac7a0b049a/draft-model-graph-mode-fixed.png",
+      "uploaded_at": "2026-11-01T13:25:17Z",
+      "bytes": 96698,
+      "asset": "assets/profile-draft-graph.webp",
+      "handling": "original-res-webp-q80",
+      "observation": "可辨认Ascend stream标签及设备事件分布；没有Draft/Target边界、rank或接受数，不与K=3教学动画逐事件对齐。"
+    }
+  ],
+  "selection_note": "收录直接说明格式转换、KV启动容量以及设备profiling时间线形态的原图。投机动画与泳道为独立教学构造，不用原图推断接受率、加速比或未标出的rank。",
+  "derived": [
+    {
+      "asset": "assets/speculative-cycle.svg",
+      "basis": [
+        "https://proceedings.mlr.press/v202/leviathan23a.html"
+      ],
+      "status": "单请求K=3、a=2的贪心教学构造；区分确认输出、目标KV与下一轮输入，不是实测Trace。"
+    },
+    {
+      "asset": "assets/metadata-value-paths.svg",
+      "basis": [
+        "https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/worker/v1/model_runner.py",
+        "https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/attention/utils.py"
+      ],
+      "status": "Host精确值与Device Tensor两种消费者依赖示意，不表示所有后端均支持设备消费。"
+    },
+    {
+      "asset": "assets/metadata-buffer-fences.svg",
+      "basis": [
+        "https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu_model_runner.py",
+        "https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/worker/device_metadata.py"
+      ],
+      "status": "Host源数组与Device metadata缓冲复用依赖的教学泳道，无实测耗时或特指等待Kernel。"
+    },
+    {
+      "asset": "assets/spec-metadata-transition.svg",
+      "basis": [
+        "https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/worker/spec_decode_utils.py"
+      ],
+      "status": "单请求K_prev=3、a=2、K_next=1的进度、query边界与KV寻址构造例。"
+    },
+    {
+      "asset": "assets/triton-padded-inputs.svg",
+      "basis": [
+        "https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/ops/triton/v1/spec_decode/utils.py",
+        "https://github.com/vllm-project/vllm-ascend/blob/main/vllm_ascend/worker/v1/spec_decode/llm_base_proposer.py"
+      ],
+      "status": "Triton padded输入kernel的拒绝数与接续索引计算；Torch fallback也在Device，不表示融合去除所有同步。"
+    },
+    {
+      "asset": "assets/async-token-handoff.svg",
+      "basis": [
+        "https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu_model_runner.py"
+      ],
+      "status": "从[A,B,C]重排到[B,D,A]的单Worker教学构造，区分请求映射与展平Token行。"
+    },
+    {
+      "asset": "assets/weights-and-kv-traffic.svg",
+      "basis": [
+        "https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html"
+      ],
+      "status": "权重复用与标准全Attention逻辑KV元素规模对照，不表示实测HBM流量或耗时。"
+    }
+  ]
+}
