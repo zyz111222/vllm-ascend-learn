@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DeepSeek-V4.1 全景专题 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="DeepSeek-V4.1 专题导航">
+    <a href="index.html" aria-current="page">专题全景</a>
+    <a href="architecture.html">架构与源码精读</a>
+    <a href="versions.html">版本对照 (24 快照)</a>
+    <a href="mechanisms.html">87 组机制与审计台账</a>
+    <a href="changes.html">上游提交检索 (8,436)</a>
+    <a href="tuning.html">调优实战与 Roofline</a>
+  </nav>
+
+  <header class="hero-panel">
+    <small>专题 04 · DeepSeek-V4.1-Flash（2026-09-10 发布）· 社区全量机制 × 昇腾工程实战全景</small>
+    <h1>DeepSeek-V4.1 全景专题</h1>
+    <p>把模型架构原理、vLLM-Ascend 24 个版本快照演进、87 组社区优化机制台账，与 Atlas 650E 调优实践、28 核极限算子对齐及 0.8× Roofline 天花板分析收拢到同一条知识脉络中。</p>
+    <div class="badge-row">
+      <span class="badge teal">CED 20E + 20D 非对称主干</span>
+      <span class="badge">CSA2 跨层共享 KV &amp; 分层索引</span>
+      <span class="badge">v0.27 → v0.35.0rc 社区演进</span>
+      <span class="badge amber">Atlas 650E / 950DT 实测 &amp; Roofline</span>
+    </div>
+  </header>
+
+  <section aria-label="核心规格速览">
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-num">748B</div>
+        <div class="kpi-label">总参数规模</div>
+        <div class="kpi-sub">552B 语言主干 + 196B Engram 条件记忆表（分口径统计）</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-num teal">8B / 16B</div>
+        <div class="kpi-label">阶段性激活参数</div>
+        <div class="kpi-sub">Prefill 仅过 20 层编码器激活 ~8B；Decode 走满 40 层激活 ~16B</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-num blue">40 层</div>
+        <div class="kpi-label">20 Causal Encoder + 20 Decoder</div>
+        <div class="kpi-sub">2 层纯 SWA + 4 层 Full + 4 层 Reindex + 30 层 Reuse</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-num">4 组</div>
+        <div class="kpi-label">独立全局 Main KV</div>
+        <div class="kpi-sub">仅 L2 / L8 / L14 / L20 生产全局缓存，L20 兼任 Decoder 候选池生产层</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-num teal">1M</div>
+        <div class="kpi-label">原生上下文长度</div>
+        <div class="kpi-sub">SWA 窗口 128 + CSA2 Top-512 稀疏筛选 + 原生 32 层 ViT 视觉</div>
+      </div>
+    </div>
+  </section>
+
+  <div class="cross-banner">
+    <span><b>第一次系统学 DSV4.1？</b> 建议先用 15 分钟读架构原理与长前缀走读，再按需切入版本差异或 650E 调优实测。</span>
+    <div class="cross-links">
+      <a class="pill-link" href="architecture.html">从架构与 6 段源码走读开始 →</a>
+      <a class="pill-link" href="tuning.html">直奔 650E 调优与 Roofline →</a>
+    </div>
+  </div>
+
+  <h2 id="evolution">一、DeepSeek-V3 → V4 → V4.1-Flash 架构跃迁</h2>
+  <p>沿着“每 token 激活多少参数、每次读取多少历史、同一份历史被存算几次”三条线索看清 V4.1 的核心突破：V3 确立 MLA + DeepSeekMoE，V4 通过 CSA/HCA 与 mHC 压缩序列并改造残差，V4.1 则以 <strong>CED 输入/输出计算分工 + CSA2 跨层共享缓存与分层索引</strong> 协同压缩长上下文成本。</p>
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr>
+          <th style="width:16%;">对比维度</th>
+          <th style="width:24%;">DeepSeek-V3</th>
+          <th style="width:27%;">DeepSeek-V4 (Flash)</th>
+          <th style="width:33%;">DeepSeek-V4.1-Flash（2026-09-10）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>一句话定位</b></td>
+          <td>MLA + MoE：稀疏激活与潜在 KV 压缩</td>
+          <td>CSA/HCA + mHC：序列压缩与多路残差</td>
+          <td><b>CED + CSA2</b>：非对称编码解码 + 跨层共享 KV 与分层索引</td>
+        </tr>
+        <tr>
+          <td><b>参数规模</b></td>
+          <td>671B 总参 / 37B 激活</td>
+          <td>284B 总参 / 13B 激活（Preview/0731）</td>
+          <td><b>552B 主干 + 196B Engram</b>；Prefill 激活 8B / Decode 激活 16B</td>
+        </tr>
+        <tr>
+          <td><b>主干路径</b></td>
+          <td>Prefill / Decode 均完整走全层</td>
+          <td>43 层完整主干（L0–L1 纯 SWA，CSA/HCA 交替）</td>
+          <td><b>40 层 = 20 Encoder + 20 Decoder</b>；长输入尾部外免除后 19 层解码重放</td>
+        </tr>
+        <tr>
+          <td><b>全局 KV 与索引</b></td>
+          <td>每层独立 MLA KV（无 DSA/CSA 筛选）</td>
+          <td>CSA 压缩比 4 + HCA 压缩比 128；逐层独立 KV</td>
+          <td>38 个 CSA2 层仅 <b>4 组全局 KV</b>（L2/L8/L14/L20）、8 层索引生产；Reindex 在 ≤16,384 候选池选 Top-512</td>
+        </tr>
+        <tr>
+          <td><b>残差与条件记忆</b></td>
+          <td>常规残差 + DeepSeekMoE</td>
+          <td>4 路 mHC + DeepSeekMoE</td>
+          <td><b>Single-Pass mHC</b>（系数延后一层，激活流量减半）+ <b>Engram</b>（L1/L14 查表注入）</td>
+        </tr>
+        <tr>
+          <td><b>投机与多模态</b></td>
+          <td>联合训练 MTP；纯文本</td>
+          <td>MTP 路线；该基线以文本为主</td>
+          <td><b>DSpark</b>（3 草稿块并行出 5 位 + Markov/Confidence 头）+ 原生 32 层 ViT 视觉</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <aside class="info"><b>口径提醒：</b>V4.1 的 <code>552B</code> 主干与 <code>196B</code> Engram 须分口径说明；<code>8B / 16B</code> 是阶段性激活计算量而非显存占用量。CED 仍需对输入尾部最多 128 个 token 做 Decoder SWA bounded replay，不能简化为“Prefill 完全不跑 Decoder”。</aside>
+
+  <h2 id="dual-track">二、双轨全景知识地图</h2>
+  <p>本专题采用<strong>双轨结构</strong>：左侧 4 篇覆盖整个社区的架构规范、版本演进、机制审计与上游提交；右侧整合个人在昇腾 950DT / Atlas 650E 上历时多月的 6 阶段调优实战、Roofline 物理建模与上游 PR 代码拆解。</p>
+
+  <div class="dual-track">
+    <section class="track-card track-a">
+      <span class="badge">轨道 A · 社区全量知识与框架机制</span>
+      <h3>原理 · 版本 · 机制 · 提交</h3>
+      <p>面向“完整看懂 DSV4.1 怎么设计、在 vLLM-Ascend 各版本怎么落地、有哪些机制与反例”。</p>
+      <ul>
+        <li><a href="architecture.html"><b>架构原理与 Ascend 源码精读</b></a> — 3 张官方结构原图、40 层排布与 CED <code>cut=20</code> 裁剪逻辑 + 一条 128K 长前缀请求的 6 段源码级走读与交互式 Bounded Replay 演示。</li>
+        <li><a href="versions.html"><b>24 个版本快照交互对照</b></a> — 覆盖 <code>v0.27.1rc1 → v0.35.0rc1</code> 标签、发布分支与 <code>main</code>，逐文件比对 Git blob 差异与升级验证项。</li>
+        <li><a href="mechanisms.html"><b>87 组优化机制与审计台账</b></a> — 七类优化轴、3 个 128K 案例拆解、9,521 条去重提交与 334 个未合入提案的可检索证据库。</li>
+        <li><a href="changes.html"><b>8,436 条上游 main 提交检索</b></a> — 全量 <code>main</code> 历史即时筛选（按关键词/作者/PR/标签）+ 跨团队 HiSparse 特性演进追踪。</li>
+      </ul>
+    </section>
+
+    <section class="track-card track-b">
+      <span class="badge teal">轨道 B · 个人工程实战、Roofline 与上游 PR</span>
+      <h3>调优 · 极限分析 · 源码提交</h3>
+      <p>面向“看清真实昇腾集群上怎么跑出极限性能、物理天花板在哪、以及关键上游 PR 如何改代码”。</p>
+      <ul>
+        <li><a href="tuning.html"><b>6 阶段工程演进 · 650E 实践 · 28 核 Roofline 与实验室</b></a> — 从 10 月基线到 12 月收口的 6 阶段实录、Atlas 650E <code>v0.35.0rc</code> 4 张高清架构/实测图、DeepInfer 28 核 0.8× 理论边界分析，以及交互式压测复算器与 6 个隐蔽细节。</li>
+        <li><a href="../prs/pr-23855/index.html"><b>PR #23855 · DSV4.1 动态 SWA 滑窗</b></a> — 解耦固定窗口假设，动态按层与请求形态管理滑窗块。</li>
+        <li><a href="../prs/pr-23346/index.html"><b>PR #23346 · 多流并发与索引器流水</b></a> — 拆分元数据与计算流，掩盖长上下文索引准备开销。</li>
+        <li><a href="../prs/pr-22872/index.html"><b>PR #22872 · W4A8MXFP 与 PCP4 协同</b></a> — 低比特权重量化叠加上下文并行 4 路切分的边界对齐。</li>
+        <li><a href="../prs/pr-22716/index.html"><b>PR #22716</b></a> &amp; <a href="../prs/pr-21892/index.html"><b>PR #21892</b></a> — HiSparse 16 行 PA_BSND 子页与 PCP 按请求切分 Decode，配套 <a href="../prs/topics/hisparse.html">HiSparse</a> / <a href="../prs/topics/pcp.html">PCP</a> / <a href="../prs/topics/hisparse-pcp.html">融合专题</a>。</li>
+      </ul>
+    </section>
+  </div>
+
+  <h2 id="benchmarks">三、脱敏核心成果与工程边界速览</h2>
+  <p>下表汇总已核验的两组关键工程数据：Atlas 650E <code>v0.35.0rc</code> 线上服务 POC 实测，以及 28 核 950DT 极致算子对齐与官方 32 核 DeepInfer 离线基准的 Roofline 边界对照。详细图表、消融开关与压测口径见 <a href="tuning.html">调优实战与 Roofline 专页</a>。</p>
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr>
+          <th style="width:24%;">场景与拓扑</th>
+          <th style="width:26%;">实测核心指标</th>
+          <th style="width:24%;">相对基线 / 参考线</th>
+          <th style="width:26%;">关键工程边界与条件</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>Atlas 650E Pure-D</b><br>DP8+TP1+EP8 · W4A4 · HBM Engram</td>
+          <td>16K/1K：<b>5,237 tok/s/卡</b>（40.92 QPS @C700，峰值 43.83 @C720）<br>128K/1K：<b>5,078 tok/s/卡</b>（39.67 QPS @C700）</td>
+          <td>较 <code>v0.34.0</code> 提升 <b>+81.4% / +61.7%</b></td>
+          <td>100% KV 命中、TPOT ≤ 20 ms 约束；128K 跑满 7,000 条样本时均值 TPOT 会微幅跨过 20 ms 边界</td>
+        </tr>
+        <tr>
+          <td><b>Atlas 650E 1P1D E2E</b><br>8P+8D · W4A4 Decode · Mooncake V2</td>
+          <td>16K 0% 复用：<b>11.09 QPS</b><br>128K 90% 复用：<b>12.50 QPS</b>（TTFT 5.90 s，TPOT 8.1 ms）</td>
+          <td>较 <code>v0.34.0</code> 提升 <b>+48.0% / +44.6%</b></td>
+          <td>单用户速度 > 120 tok/s；叠加 3 级 KV 池化 128K 仍达 <b>11.37 QPS</b>（0 失败、0 驱逐）</td>
+        </tr>
+        <tr>
+          <td><b>Atlas 650E 单机 8 卡 1M</b><br>Engram CPU 卸载 + DP 共享内存</td>
+          <td>128K/1K 90% 复用：<b>792 tok/s</b>（TPOT ≤ 20 ms） / <b>1,485 tok/s</b>（TPOT ≤ 50 ms）</td>
+          <td>单机 8 卡完整承载 748B 模型与 1M 上下文</td>
+          <td><code>cpu_offload: true, dp_shared_memory: true</code>，兼顾单机部署与长窗口显存余量</td>
+        </tr>
+        <tr>
+          <td><b>28 核 EP16 Pure-D 极致对齐</b><br>BS64 · 128K · 固定 MTP3</td>
+          <td>步时 <b>32.7–33.1 ms</b>（75% 折算吞吐 <b>6,287–6,330 tok/s/卡</b>）</td>
+          <td>达官方 32 核 EP64 DeepInfer（8,400 tok/s/卡）的 <b>75.4%</b></td>
+          <td>EP16 下单卡需读 18.48 GB 路由权重（AI=241 F/B，深度带宽受限），突破 0.8× 需 EP32/64 或 32 核硬件</td>
+        </tr>
+        <tr>
+          <td><b>28 核 EP8 Prefill 理论可达性</b><br>相对官方 32 核 29,800 tok/s/卡</td>
+          <td>可达 <b>312–333 ms</b>（占官方基准 <b>83%–88%</b>）</td>
+          <td>稳定跨过 <b>0.8× 目标线</b>（343.62 ms / 23,840 tok/s/卡）</td>
+          <td>Prefill 处于计算受限区，MegaMoE 实际执行 AIV FP4→FP8 反量化 + AIC FP8 矩阵乘</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="next">四、按目标继续阅读</h2>
+  <div class="routes">
+    <a href="architecture.html"><b>架构原理与源码精读</b><br>3 张官方原图 + 40 层排布 + 128K 长前缀 6 段源码与交互式重放演示。</a>
+    <a href="versions.html"><b>24 个版本快照对照</b><br>任选两个标签/分支，秒查模型目录与 AscendStore 的精确代码变化。</a>
+    <a href="mechanisms.html"><b>87 组机制与 9,521 提交台账</b><br>按优化方向/子系统筛选机制与反例，附 334 条未合入提案检索。</a>
+    <a href="tuning.html"><b>调优实战与 Roofline 分析</b><br>6 阶段演进、650E 四图详解、28 核 0.8× 物理边界与交互压测计算器。</a>
+    <a href="../methodology/index.html"><b>通用优化方法论 (6 图)</b><br>将 DSV4.1 经验抽离为可复用到任意新模型的定位、分工与反证体系。</a>
+    <a href="../methodology/planner.html"><b>交互式症状分诊工作台</b><br>按症状生成排查路线、演算人日优先级并导出 Markdown 任务单。</a>
+  </div>
+</main>
+<script src="../data/versions.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="dsv41/index.html"></script>
+</body>
+</html>

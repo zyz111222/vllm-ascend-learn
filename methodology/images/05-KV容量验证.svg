@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="632" viewBox="0 0 960 632" role="img" aria-labelledby="ttl desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title id="ttl">多出的 KV 空间，能装下那批前缀吗？</title><desc id="desc">名义容量从约 197 万提高到 294 万 token，前缀合计约 236 万。把可用页数限制回原值来判断贡献。</desc>
+<defs>
+<marker id="head658498" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#658498"/></marker>
+<marker id="head006B61" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#006B61"/></marker>
+<marker id="headA44A15" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#A44A15"/></marker>
+<marker id="head225BA6" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#225BA6"/></marker>
+</defs>
+<rect x="0" y="0" width="960" height="632" rx="18" fill="#F7FAFB" stroke="none" stroke-width="1.5"/>
+<rect x="28" y="23" width="55" height="42" rx="10" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="55" y="52" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">05</text>
+<text x="100" y="55" font-size="29" font-weight="700" fill="#132F45" text-anchor="start">多出的 KV 空间，能装下那批前缀吗？</text>
+<path d="M28 83 L932 83" stroke="#D3E1E8" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="30" y="122" font-size="20" font-weight="700" fill="#455F72" text-anchor="start">A3 · 1P1D · DSpark K=5</text>
+<text x="929" y="122" font-size="18" font-weight="400" fill="#455F72" text-anchor="end">每个 P 端 die 的名义容量，单位为万 token</text>
+<text x="32" y="178" font-size="20" font-weight="700" fill="#132F45" text-anchor="start">原路径</text>
+<rect x="218" y="153" width="705" height="36" rx="6" fill="#EAF0F4" stroke="none" stroke-width="1.5"/>
+<rect x="218" y="153" width="462.95" height="36" rx="6" fill="#526C82" stroke="none" stroke-width="1.5"/>
+<text x="666.95" y="178" font-size="20" font-weight="700" fill="#FFFFFF" text-anchor="end">约 197 万</text>
+<text x="32" y="238" font-size="20" font-weight="700" fill="#132F45" text-anchor="start">20 种前缀合计</text>
+<rect x="218" y="213" width="705" height="36" rx="6" fill="#EAF0F4" stroke="none" stroke-width="1.5"/>
+<rect x="218" y="213" width="554.43" height="36" rx="6" fill="#225BA6" stroke="none" stroke-width="1.5"/>
+<text x="758.4308" y="238" font-size="20" font-weight="700" fill="#FFFFFF" text-anchor="end">约 236 万</text>
+<text x="32" y="298" font-size="20" font-weight="700" fill="#132F45" text-anchor="start">新路径</text>
+<rect x="218" y="273" width="705" height="36" rx="6" fill="#EAF0F4" stroke="none" stroke-width="1.5"/>
+<rect x="218" y="273" width="690.9" height="36" rx="6" fill="#006B61" stroke="none" stroke-width="1.5"/>
+<text x="894.9" y="298" font-size="20" font-weight="700" fill="#FFFFFF" text-anchor="end">约 294 万</text>
+<path d="M772.4308 141 L772.4308 322" stroke="#A44A15" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 7"/>
+<text x="480" y="353" font-size="20" font-weight="700" fill="#132F45" text-anchor="middle">前缀总量介于两档容量之间。还要扣除在途后缀、对齐和保留页。</text>
+<path d="M28 379 L932 379" stroke="#D3E1E8" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="32" y="416" font-size="23" font-weight="700" fill="#132F45" text-anchor="start">怎样验证容量贡献？</text>
+<text x="929" y="416" font-size="18" font-weight="700" fill="#A44A15" text-anchor="end">对照设计，未上板复测</text>
+<rect x="28" y="445" width="222" height="81" rx="13" fill="#FFFFFF" stroke="#D2E0E6" stroke-width="1.5"/>
+<text x="139.0" y="479.5" font-size="22" font-weight="700" fill="#132F45" text-anchor="middle">A    原路径</text>
+<text x="139.0" y="507.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">原有页数</text>
+<rect x="369" y="445" width="222" height="81" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="480.0" y="479.5" font-size="22" font-weight="700" fill="#225BA6" text-anchor="middle">B    新路径</text>
+<text x="480.0" y="507.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">限回原有页数</text>
+<rect x="710" y="445" width="222" height="81" rx="13" fill="#DCF4EC" stroke="none" stroke-width="1.5"/>
+<text x="821.0" y="479.5" font-size="22" font-weight="700" fill="#006B61" text-anchor="middle">C    新路径</text>
+<text x="821.0" y="507.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">放开新增页数</text>
+<path d="M253 494 L364 494" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<text x="309" y="479" font-size="18" font-weight="700" fill="#455F72" text-anchor="middle">只换路径</text>
+<path d="M594 494 L705 494" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<text x="650" y="479" font-size="18" font-weight="700" fill="#006B61" text-anchor="middle">只增页数</text>
+<text x="480" y="571" font-size="20" font-weight="700" fill="#132F45" text-anchor="middle">比较 B 和 C 的驱逐、重算和首字时延，判断多出的页是否起效。</text>
+<text x="480" y="605" font-size="19" font-weight="400" fill="#455F72" text-anchor="middle">如果 B 已保留大部分收益，继续查起草、调度预留等路径变化。</text>
+</svg>

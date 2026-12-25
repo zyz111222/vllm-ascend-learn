@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DSV4.1 架构原理与源码精读 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="DeepSeek-V4.1 专题导航">
+    <a href="index.html">专题全景</a>
+    <a href="architecture.html" aria-current="page">架构与源码精读</a>
+    <a href="versions.html">版本对照 (24 快照)</a>
+    <a href="mechanisms.html">87 组机制与审计台账</a>
+    <a href="changes.html">上游提交检索 (8,436)</a>
+    <a href="tuning.html">调优实战与 Roofline</a>
+  </nav>
+
+  <header class="hero-panel">
+    <small>专题 04 / 02 · DeepSeek-V4.1-Flash 官方结构原图 + v0.35.0rc1 源码走读</small>
+    <h1>DSV4.1 架构原理与 Ascend 源码精读</h1>
+    <p>上半部分用三张官方技术报告原图厘清 CED、CSA2、分层索引、mHC、Engram 与 DSpark 的结构职责；下半部分沿一条 128K 长前缀请求在 <code>v0.35.0rc1</code> 源码里逐段走读落地实现。</p>
+  </header>
+
+  <div class="controls">
+    <a href="#overview">一、官方总体结构</a> ·
+    <a href="#csa2">二、CSA2 与 40 层排布</a> ·
+    <a href="#hierarchy">三、分层稀疏索引</a> ·
+    <a href="#modules">四、mHC / Engram / DSpark / ViT</a> ·
+    <a href="#walkthrough">五、128K 请求 6 段源码走读</a>
+  </div>
+
+  <!-- ================= PART I: ARCHITECTURE PRINCIPLES ================= -->
+  <h2 id="overview">一、官方总体结构与 CED 非对称分工</h2>
+  <p>DeepSeek-V4.1-Flash（2026-09-10 发布）的核心理念是：<strong>用 CED 减少长输入计算，用 CSA2 减少跨层重复 KV 存储与索引打分，用 Engram 补充低计算成本的条件记忆，再用 Single-Pass mHC、低比特 KV 与 DSpark 压低每步执行开销。</strong></p>
+
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="../assets/dsv41/figure-3-official-architecture.png" alt="DeepSeek-V4.1-Flash 官方总体结构图（技术报告 Figure 3）：20 层 Causal Encoder + 20 层 Decoder + CED 全局 KV 连接 + Engram + Single-Pass mHC + DSpark">
+    </div>
+    <figcaption>
+      <span><b>图 1 · DeepSeek-V4.1-Flash 官方总体结构图</b>（技术报告 Figure 3）— 左侧 20 层 Causal Encoder、右侧 20 层 Decoder、侧边 Engram 查表与顶部 DSpark 草稿头。</span>
+      <a href="../assets/dsv41/figure-3-official-architecture.png" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <h3>CED（Causal Encoder-Decoder）为什么能把 Prefill 激活降到 8B？</h3>
+  <p>在常规 40 层自回归模型中，长输入的每个 token 都必须走完所有 40 层才能构建完整 KV。V4.1 将 40 层拆为 <strong>20 层 Causal Encoder（L0–L19）+ 20 层 Decoder（L20–L39）</strong>，并让 Decoder 的全局 Main KV 直接从 Encoder 最终输出 <code>H_enc</code> 投影得到（由 <code>L20</code> 统一生产、后续 19 层复用）。</p>
+  <ul>
+    <li><b>长输入主体 Prefill</b>：完整经过 L0–L19 建立编码器状态，再在 <b>L20</b> 生产 Decoder 全局 Main KV 与候选索引；绝大多数输入位置无需继续走 L21–L39。</li>
+    <li><b>Ascend Bounded Replay 裁剪边界</b>：在 vLLM-Ascend（<code>decoder_replay_layers.py</code>）中，裁剪点定义为最后一个全局 KV 生产层 <code>cut = max(kv_source_layer_ids) = 20</code>。因此 <b>L0–L20（21 层）执行全量 query 行</b>，进入 <b>L21–L39（19 层）</b> 后将符合条件的 Prefill 请求裁剪为尾部 <code>min(q, 128)</code> 行，仅重建 Decoder 各层局部 SWA（窗口 <code>W=128</code>）状态。</li>
+    <li><b>单步 Decode</b>：每个新生成 token 依次经过全部 40 层（激活约 16B 参数），增量更新本层 SWA 与相应 Full 层的全局缓存。</li>
+  </ul>
+
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr><th>核心规格项</th><th>官方配置（0-based 层号）</th><th>工程口径提醒</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><b>主干深度与维度</b></td><td>40 层（20E + 20D），隐藏维度 <code>d = 5120</code></td><td>L0 为第 1 层，L39 为第 40 层</td></tr>
+        <tr><td><b>参数规模</b></td><td>552B 主干 + 196B Engram（总计 748B）</td><td>Prefill 8B / Decode 16B 为阶段激活量，不是部署显存量</td></tr>
+        <tr><td><b>主注意力与 SWA</b></td><td>64 Q 头 × 512 维（尾部 64 维 RoPE）；全 40 层保留 SWA <code>W=128</code></td><td>L0–L1 仅 SWA，其余 38 层为 SWA + CSA2 联合归一化（带 <code>attn_sink</code>）</td></tr>
+        <tr><td><b>全局 KV 与索引器</b></td><td>仅 4 层 Full 生产 KV（<code>L2, L8, L14, L20</code>）；Indexer 32 Q 头 × 128 维，Top-K=512</td><td>Encoder 压缩比 <code>r=2</code>，Decoder 压缩比 <code>r=1</code></td></tr>
+        <tr><td><b>MoE 路由</b></td><td>每层 384 个路由专家 + 1 个共享专家，Top-6，单专家中间维 2304</td><td>全 40 层 FFN 均为标准 DeepSeekMoE，无前 3 层 Dense</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="csa2">二、CSA2 跨层共享机制与 40 层精确排布</h2>
+  <p>一层稀疏注意力需要解决三件事：全局历史表示从哪来、当前 query 选哪些历史位置、以及选中后如何融合局部 SWA 计算输出。CSA2 将前两步解耦为 <b>Full / Reindex / Reuse</b> 三种层模式，且所有层始终保留本层独立的 <code>main Q</code> 与 <code>SWA KV</code>。</p>
+
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="../assets/dsv41/figure-4-official-csa2.png" alt="CSA2 Full、Reindex、Reuse 三模式官方结构图（技术报告 Figure 4）：绿色为本层新计算，黄色为复用 KV，红色为复用 Top-K 索引">
+    </div>
+    <figcaption>
+      <span><b>图 2 · CSA2 三模式结构图</b>（技术报告 Figure 4）— 绿色=本层生成，黄色=跨层复用 Main KV / Indexer K，红色=跨层复用当前 query 的 Top-K 索引，白色=每层独立计算的 main Q 与 SWA KV。</span>
+      <a href="../assets/dsv41/figure-4-official-csa2.png" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr><th>区域</th><th>层号（0-based）</th><th>CSA2 模式</th><th>压缩比</th><th>全局 KV 来源 / Top-K 索引来源</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Encoder 浅层</td><td><code>L0 – L1</code></td><td>仅 SWA</td><td>—</td><td>无全局分支（全模型仅此 2 层纯 SWA）</td></tr>
+        <tr><td>Encoder 第 1 组</td><td><code>L2</code>；<code>L3 – L7</code></td><td>Full；Reuse × 5</td><td>2</td><td>共用 L2 全局 KV 与 L2 Top-512</td></tr>
+        <tr><td>Encoder 第 2 组</td><td><code>L8</code>；<code>L9 – L13</code></td><td>Full；Reuse × 5</td><td>2</td><td>共用 L8 全局 KV 与 L8 Top-512</td></tr>
+        <tr><td>Encoder 第 3 组</td><td><code>L14</code>；<code>L15 – L19</code></td><td>Full；Reuse × 5</td><td>2</td><td>共用 L14 全局 KV 与 L14 Top-512</td></tr>
+        <tr><td>Decoder 第 1 组</td><td><code>L20</code>；<code>L21 – L23</code></td><td>Full；Reuse × 3</td><td>1</td><td>L20 基于 <code>H_enc</code> 生产全局 KV、候选池与 Top-512</td></tr>
+        <tr><td>Decoder 第 2–5 组</td><td><code>L24/28/32/36</code> 各带 3 个 Reuse</td><td>Reindex × 4；Reuse × 12</td><td>1</td><td>全部复用 <b>L20 全局 KV</b>；在 L20 候选池内各自重选 Top-512</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>合计：<strong>2 层纯 SWA + 4 层 Full + 4 层 Reindex + 30 层 Reuse = 40 层</strong>。一次主注意力将本层 SWA（≤128 条）与选中全局 Main KV（≤512 条）拼接后，带 <code>attn_sink</code> 共同归一化；注意“Full”指本层生产全局 KV 而不代表稠密注意力，“Reuse”指复用缓存与索引而不代表复制上层输出。</p>
+
+  <h2 id="hierarchy">三、分层稀疏索引：L20 建候选池，Reindex 池内重选</h2>
+  <p>如果 4 个 Decoder Reindex 层（<code>L24, L28, L32, L36</code>）每次都全量扫描百万级历史 Indexer K，索引开销仍随上下文线性膨胀。V4.1 让 <code>L20</code> 在全范围打分的同时，以 <b>每块 8 个位置、最多 2,048 块</b>（即最多 <b>16,384</b> 个候选位置，并强制保留最新可见块）建立当前 query 的共享候选池；后续 4 个 Reindex 层只在该候选池内用自己的 <code>Indexer Q</code> 重新打分并选出 Top-512。</p>
+
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="../assets/dsv41/figure-5-official-hierarchical-indexer.png" alt="DeepSeek-V4.1 分层稀疏索引结构图（技术报告 Figure 5）：L20 建立蓝框候选块集合，后续 Reindex 层在候选池内重选绿色 Top-K">
+    </div>
+    <figcaption>
+      <span><b>图 3 · 分层稀疏索引（Hierarchical Sparse Indexer）</b>（技术报告 Figure 5）— 蓝框为 L20 生成的共享候选块（≤2048 块 = 16,384 位置），绿色为各 Reindex 组在池内重选的最终 Top-512。</span>
+      <a href="../assets/dsv41/figure-5-official-hierarchical-indexer.png" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <p>只计 Decoder 5 个索引生产层，历史长度 <code>N</code>、候选规模 <code>M ≤ 16,384</code> 时，索引打分从 <code>5N</code> 降至 <code>N + 4M</code>。在 Ascend A5 实现中，候选生产路径通过 <code>_qli</code> 输出 <code>INT32</code> 块编号 <code>[tokens, 1, 2048]</code>，消费路径 <code>_qsli</code> 直接把候选块与有效长度传入算子入口，而非先全量点积再掩码。注意候选池是<strong>同一 query 跨层共享</strong>，不是整段会话永久共用。</p>
+
+  <h2 id="modules">四、其他四大协同模块：Single-Pass mHC · Engram · DSpark · ViT</h2>
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr><th style="width:18%;">模块</th><th style="width:42%;">核心设计</th><th style="width:40%;">Ascend 工程含义与认知边界</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>Single-Pass mHC</b></td>
+          <td>4 路残差流（20 次 Sinkhorn 双随机约束），将输入混合系数 <code>A</code> 延后一个子模块生效（本模块用上模块预测的 <code>A_{l-1}</code>），消除先后依赖。</td>
+          <td>残差处理激活读写流量从 <code>20d</code> 降至 <code>10d</code>（减半），使得残差更新、pre-norm 与 FP8 量化可融合为单次 <code>MegaMHC</code> 核；但仅是残差读写减半，不能换算成整模型翻倍。</td>
+        </tr>
+        <tr>
+          <td><b>Engram 条件记忆</b></td>
+          <td>在 <code>L1</code> 与 <code>L14</code> 注入；对归一化文本 token 做 n-gram 多头哈希（每 token 查 24 行拼接 6144 维），经上下文门控融合进 4 路残差；已移除原论文短因果卷积。</td>
+          <td>地址仅依赖输入 token ID，可提前预取，但门控必须等待当前层隐藏状态。部署时支持 <code>HBM</code> / <code>CPU-UVA</code> / <code>embedding_across_dp</code> / <code>shared_engram</code> / MemFabric 池化多种放置权衡。</td>
+        </tr>
+        <tr>
+          <td><b>DSpark 投机解码</b></td>
+          <td>3 个草稿块（SWA 128）一次并行产出 5 个草稿位置基础 logits，配合低秩（秩 256）<code>Markov head</code> 逐位轻量修正，并由 <code>Confidence head</code> 估计前缀存活率。</td>
+          <td>主干预训练完成后独立训练草稿。实际吞吐取决于“每步验证耗时 ÷ 平均实际提交 token 数”，不能把草稿深度 5 误当成 5 倍提速。</td>
+        </tr>
+        <tr>
+          <td><b>原生 DeepSeek-ViT</b></td>
+          <td>32 层视觉编码器（dim 1024、16 heads、patch 14、2D-RoPE），经 <code>3×3 pixel-unshuffle</code> 将视觉 token 数压至约 1/9（通道 9216→5120）接入语言主干。</td>
+          <td>图文原生联合输入、纯文本输出；图像 token 不参与 Engram n-gram 查表与注入。支持有效输入分辨率上限约 1344×1344。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ================= PART II: 6-STAGE SOURCE WALKTHROUGH ================= -->
+  <h2 id="walkthrough">五、源码级走读：跟踪一次 128K 长前缀请求的 6 个关键截面</h2>
+  <p>假设两个人问了不同问题，却贴了同一份 128K 长文。第二个人可以复用长文的计算结果。难点在于：有些层只保留了最近 128 个 token 的滑窗，有些层保留了更远的压缩记录。下面沿 vLLM-Ascend 源码追踪这次请求如何兼顾复用与正确性。</p>
+  <aside>下文源码均取自 <a data-rev="4ec48886" data-file="docs/source/tutorials/models/DeepSeek-V4.1-Flash.md">v0.35.0rc1 · 4ec48886</a>，相对路径以 <code>vllm_ascend/models/deepseek_v41/</code> 为起点。示例数字用于手算；不同注意力后端与硬件会走不同分支。</aside>
+
+  <h3 id="layout">01　先分清两种缓存和三种并行</h3>
+  <p><b>SWA</b> 保存最近窗口，越过窗口的旧块可以释放。<b>长程 MLA / CSA2</b> 保存压缩状态，另有索引帮助挑选远处的候选。<b>PCP</b> 分预填充的计算行，<b>DCP</b> 决定上下文缓存怎样分布，<b>DP</b> 各自接请求。看见 PCP=2，不能直接把全部 KV 内存除以二。</p>
+  <pre><code>if config.attention_config.backend is AttentionBackendEnum.FLASHMLA_MEGA_ATTN_DSV41:
+    raise ValueError("V4.1 producer DCP is incompatible with the FlashMLA backend.")</code></pre>
+  <small><a data-file="cache_config.py#L51-L66">cache_config.py · validate_producer_dcp_cache_layout · 已裁剪</a></small>
+  <p>生产端 DCP 要求 PP=1、A5 packed 布局，并在平台检查整块交错。长程和索引可以分片，滑窗仍复制。另一条原生 FlashMLA 路线采用专门的缓存格式。下面按 512 维、单 KV 头手算，尺度也占空间。</p>
+  <div class="gridtable"><table><thead><tr><th>每条记录</th><th>A5 常规 packed</th><th>原生 FlashMLA</th><th>少写入的布局字节</th></tr></thead><tbody>
+  <tr><td>滑窗（SWA）</td><td>512 + 16 × 2 = 544 B</td><td>528 B</td><td>16 B</td></tr>
+  <tr><td>长程（Main）</td><td>256 + 32 × 2 = 320 B</td><td>288 B</td><td>32 B</td></tr></tbody></table></div>
+  <p>滑窗按 FP8 值、每 32 个数一个 BF16 尺度计算；长程按两个 FP4 值共一字节、每 16 个数一个 BF16 尺度计算。比如 1,024 条长程记录节省 32 KiB。压缩率决定多少 token 对应一条记录，此外还要算索引、补齐、页表和副本。<a data-file="cache_config.py#L33-L114">核对常量与 spec</a></p>
+
+  <h3 id="replay">02　前缀命中后，哪些行必须重做（交互式 Bounded Replay 演示）</h3>
+  <p>缓存里有长文的全局摘要，不代表每一页近邻 SWA 数据都还在。调度器要先确定恢复起点，模型再在 <code>L21</code> 之后判断哪些层只需要尾部窗口。解码侧按照当前批次到请求槽的映射，裁掉不需要的行。下面演示普通分支中的保留长度计算，输入是本轮 query 行数：</p>
+  <pre><code>request_indices = batch.idx_mapping_np[:num_reqs]
+trim_requests = batch.is_prefilling_np[:num_reqs] &amp; ~self.keeps_rows[request_indices]
+…
+kept_lens = np.where(trim_requests, np.minimum(query_lens, window), query_lens)</code></pre>
+  <small><a data-file="decoder_replay_state.py#L424-L447">decoder_replay_state.py · _build_replay_plan · 已裁剪</a></small>
+  <div class="demo">
+    <div class="controls">
+      <label>示例窗口 <output id="winSize"></output> 行<input id="win" type="range" min="1" max="16" value="4"></label>
+      <label><input type="checkbox" id="keep"> A 请求需要完整输出（如开启 prompt logprobs）</label>
+    </div>
+    <div id="rows" aria-live="polite"></div>
+    <small>A（16 行）、B（6 行）正在预填充，C（1 行）正在解码。深色为进入 L21–L39 的保留行，灰色为裁去行。未模拟补齐、跳层和通信。</small>
+  </div>
+  <p><b>PCP 陷阱：</b>12 行按连续两段分到两卡，窗口为 4 时，正确尾窗是全局 8–11。每卡自行留四行，还会多算 2–5。源码先走 <code>_pcp_kept_lengths</code>，没有全局计划就禁止各卡自行裁剪。第一张卡即便没有保留行，仍要参与集合通信。DP 侧把每个副本的 compact、skip、dummy 标志和补齐长度放入两行矩阵做 all-reduce，避免局部跳过造成其他卡等待。<a data-file="decoder_replay_state.py">查看 _coordinate_replay_across_dp</a></p>
+  <p>对比 <a href="versions.html#v31">v0.32</a>，<a data-file="vllm_ascend/platform.py#L1935-L1979">v0.35.0rc1 的降级检查</a>仍列重算调度、DyntraLB、balance scheduling 三项（均会导致 bounded replay 自动关闭），已经移除 profiling chunk 限制。不能把旧版排斥列表照搬到新版。</p>
+
+  <h3 id="index">03　长程候选怎么筛，页怎么读</h3>
+  <p>先给查询算候选分数，再只读入选的远处 KV。一个示例行有 5 个物理槽，只有前 3 个有效，分数为 <code>[2, 9, 4, 99, 99]</code>。Top-2 应选下标 1、2。忽略有效长度会得到两个填充槽，结果甚至不会报越界。</p>
+  <pre><code>deep_select.topk(
+    scores,
+    output.shape[1],
+    end=valid,
+    sorted_index=sorted_index,
+    indices_type=torch.int32,
+    idx_oob_fill_value=-1,
+    return_value=False,
+    output_idx=output,
+)</code></pre>
+  <small><a data-file="indexer.py#L676-L747">indexer.py · select_c2_mqa / _topk · 已裁剪</a></small>
+  <p>C2 路径先检查 <code>int32</code>、末维连续、行字节对齐和分页输入。带 slots 或 plan 时用分页 logits，其他输入还会尝试连续布局。候选块预选先按块取最大值，再请求有序索引。最后一层筛选允许不同顺序，测试要按下游约定分别比集合、顺序和长度。<strong>这是 950DT 路径的实现示例</strong>，v0.32 的 A2/A3 QLI 优化有相似的排序成本，算子实现另看 <a data-pr="20441"></a>。</p>
+  <p><a data-file="flashmla_kv/batch_swa.py#L102-L133">flush_swa_groups</a> 还检查位置与 <code>query_start_loc</code> 的指针、块表形状、步幅和 dtype。相同行数的两批输入未必能共用元数据。单组或图捕获时走逐组构建。调试旧行污染时，保持形状不变，交换请求顺序并替换页表。</p>
+
+  <h3 id="engram">04　Engram 的表放在哪儿</h3>
+  <p>KV 是当前请求算出来的历史；Engram 是随模型加载、按输入索引查找的嵌入表。两者都占内存，命中含义完全不同：共享表节省重复权重副本，前缀命中省掉的是重算。查出的行先做投影，再结合隐藏状态与 <code>token_mask</code> 做门控。</p>
+  <pre><code>return units * index // count, units * (index + 1) // count</code></pre>
+  <small><a data-file="engram/partition.py#L6-L18">engram/partition.py · partition_units · 已裁剪</a></small>
+  <p>10 个单位分给 3 个拥有者，区间为 <code>[0,3)</code>、<code>[3,6)</code>、<code>[6,10)</code>。HIXL 的单位是行，MemFabric 的单位是块。最后一片只多一个单位，但热点全在末尾时，三台机器的读取负载仍可很不均衡。应实测每个拥有者的访问量和 P99 等待。<a data-file="engram/layer.py#L72-L100">layer.py</a> 还区分量化行、是否旋转和硬件能力，只看启动开关无法确认融合门控已经执行。</p>
+
+  <h3 id="moe">05　从 Attention 到专家和词表（快路径约束）</h3>
+  <p><a data-file="model.py#L1397-L1432">DeepseekV41DecoderLayer.forward</a> 先准备注意力输入，也可接上层留下的 <code>packed_qkv</code>。序列并行时先聚合真实行，注意力结束后看输出投影是否已融合 reduce-scatter。随后进入 FFN，能提前准备下一层输入时把它存进 <code>mhc_state</code>，减少跨层中间张量往返。</p>
+  <pre><code>if self.tp_size != 1 or self.is_sequence_parallel:
+    return None
+config = get_ascend_config()
+if not is_deepgemm_mega_moe_requested() or config.ascend_compilation_config.enable_super_kernel:
+    return None</code></pre>
+  <small><a data-file="model.py#L369-L404">model.py · forward_after_mega_mhc · 已裁剪</a></small>
+  <p>这条 <b>MegaMHC → MegaMoE</b> 融合快路径需要 <code>TP=1</code>、关闭 SP、请求 DeepGEMM MegaMoE，且不能同时启用 super kernel。后面还检查内部路由、专家实例与静态核，返回 <code>None</code> 即静默放弃融合。<a data-file="deepgemm_lmhead.py#L12-L52">输出层 LM Head</a> 另有一套约束：<code>linear_backend</code> 选 <code>deep_gemm</code> 后还要看 BF16 输入、权重的单位步幅轴和 NPU 格式。务必分别核验算子轨迹，不能用 MoE 已命中推断 LM Head 也命中。</p>
+
+  <h3 id="draft">06　DSpark 何时值得多猜一步</h3>
+  <p>草稿提出若干候选，主模型一次性验证。原生 FlashMLA 的草稿上下文写入把原始投影交给一次融合调用，完成 KV 归一化、部分 RoPE、格式转换和分页写回（填充行的 <code>-1</code> 槽跳过），把每个草稿层的 kernel 数从 7 压到 3。</p>
+  <pre><code>kv_ops.fused_norm_rope_write(
+    attn.dsa_attn.swa_cache_layer.kv_cache,
+    slot_mapping,
+    kv,
+    attn.kv_norm,
+    positions,
+    attn.rotary_emb.flashmla_rope_table,
+)</code></pre>
+  <small><a data-file="dspark.py#L354-L374">dspark.py · _store_flashmla_context_kv · 已裁剪</a>　<a data-pr="25746"></a></small>
+  <p><b>手算盈亏：</b>普通解码 10 ms 出 1 个 token，投机每轮含验证 24 ms，则平均必须提交超过 <code>2.4</code> 个 token 才更快；平均提交 3 个时折合 8 ms/tok，提交 2 个时退化为 12 ms/tok。采样、批量、通信与回滚都会移动这条盈亏线。</p>
+
+  <div class="cross-banner">
+    <span><b>继续深入：</b>对照 24 个版本快照演进，或进入调优实战查看真实 650E / 28 核实测。</span>
+    <div class="cross-links">
+      <a class="pill-link" href="../wiki/speculation.html">试投机模拟器 →</a>
+      <a class="pill-link" href="versions.html">24 个版本快照对照 →</a>
+      <a class="pill-link" href="tuning.html">650E 调优与 Roofline →</a>
+    </div>
+  </div>
+</main>
+<script src="../data/versions.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="dsv41/architecture.html"></script>
+</body>
+</html>

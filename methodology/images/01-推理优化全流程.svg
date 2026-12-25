@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img" aria-labelledby="ttl desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title id="ttl">新模型先做哪一步？</title><desc id="desc">先固定目标与基线，定位阻塞，单变量验证。未过验收就回退，部分改善就重测，达标再结束。</desc>
+<defs>
+<marker id="head658498" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#658498"/></marker>
+<marker id="head006B61" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#006B61"/></marker>
+<marker id="headA44A15" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#A44A15"/></marker>
+<marker id="head225BA6" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#225BA6"/></marker>
+</defs>
+<rect x="0" y="0" width="960" height="640" rx="18" fill="#F7FAFB" stroke="none" stroke-width="1.5"/>
+<rect x="28" y="23" width="55" height="42" rx="10" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="55" y="52" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">01</text>
+<text x="100" y="55" font-size="29" font-weight="700" fill="#132F45" text-anchor="start">新模型先做哪一步？</text>
+<path d="M28 83 L932 83" stroke="#D3E1E8" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="110" width="266" height="91" rx="13" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="161.0" y="149.5" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">定一个主目标</text>
+<text x="161.0" y="177.5" font-size="18" font-weight="400" fill="#E3F4FF" text-anchor="middle">首字、逐字或达标吞吐</text>
+<rect x="346" y="110" width="268" height="91" rx="13" fill="#FFFFFF" stroke="#D2E0E6" stroke-width="1.5"/>
+<text x="480.0" y="149.5" font-size="22" font-weight="700" fill="#132F45" text-anchor="middle">固定基线</text>
+<text x="480.0" y="177.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">同一批请求、版本、卡数</text>
+<rect x="666" y="110" width="266" height="91" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="799.0" y="149.5" font-size="22" font-weight="700" fill="#225BA6" text-anchor="middle">基线正确且稳定？</text>
+<text x="799.0" y="177.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">核对输出、失败率与显存</text>
+<path d="M295 155 L342 155" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<path d="M615 155 L662 155" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="666" y="267" width="266" height="88" rx="13" fill="#FFF0DB" stroke="none" stroke-width="1.5"/>
+<text x="799.0" y="305.0" font-size="22" font-weight="700" fill="#A44A15" text-anchor="middle">先修复阻断</text>
+<text x="799.0" y="333.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">修复后重建基线</text>
+<path d="M799 202 L799 264" stroke="#A44A15" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#headA44A15)"/>
+<text x="822" y="240" font-size="18" font-weight="700" fill="#A44A15" text-anchor="middle">否</text>
+<rect x="346" y="267" width="268" height="88" rx="13" fill="#DCF4EC" stroke="none" stroke-width="1.5"/>
+<text x="480.0" y="305.0" font-size="22" font-weight="700" fill="#006B61" text-anchor="middle">定位最慢请求</text>
+<text x="480.0" y="333.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">排队、重算、搬运或等待</text>
+<path d="M708 202 L708 233 L480 233 L480 264" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<text x="600" y="225" font-size="18" font-weight="700" fill="#006B61" text-anchor="middle">是</text>
+<rect x="28" y="267" width="266" height="88" rx="13" fill="#FFFFFF" stroke="#D2E0E6" stroke-width="1.5"/>
+<text x="161.0" y="305.0" font-size="22" font-weight="700" fill="#132F45" text-anchor="middle">只改一个变量</text>
+<text x="161.0" y="333.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">先做能排除其他解释的实验</text>
+<path d="M345 311 L297 311" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<rect x="28" y="412" width="266" height="88" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="161.0" y="450.0" font-size="22" font-weight="700" fill="#225BA6" text-anchor="middle">质量和时延过线？</text>
+<text x="161.0" y="478.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">同负载交错跑基线与候选</text>
+<path d="M161 356 L161 409" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="346" y="412" width="268" height="88" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="480.0" y="450.0" font-size="22" font-weight="700" fill="#225BA6" text-anchor="middle">主目标达成？</text>
+<text x="480.0" y="478.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">改善是否稳定且足够大</text>
+<path d="M295 456 L343 456" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<text x="320" y="443" font-size="17" font-weight="700" fill="#006B61" text-anchor="middle">是</text>
+<rect x="666" y="412" width="266" height="88" rx="13" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="799.0" y="450.0" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">保留配置和证据</text>
+<text x="799.0" y="478.0" font-size="18" font-weight="400" fill="#E3F4FF" text-anchor="middle">记录适用范围与回退方式</text>
+<path d="M615 456 L663 456" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<text x="640" y="443" font-size="17" font-weight="700" fill="#006B61" text-anchor="middle">是</text>
+<path d="M161 501 L161 543" stroke="#A44A15" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#headA44A15)"/>
+<text x="184" y="531" font-size="17" font-weight="700" fill="#A44A15" text-anchor="middle">否</text>
+<rect x="28" y="546" width="266" height="65" rx="13" fill="#FFF0DB" stroke="none" stroke-width="1.5"/>
+<text x="161.0" y="586.5" font-size="20" font-weight="700" fill="#A44A15" text-anchor="middle">回退并重新定位</text>
+<path d="M480 501 L480 543" stroke="#A44A15" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#headA44A15)"/>
+<text x="503" y="531" font-size="17" font-weight="700" fill="#A44A15" text-anchor="middle">否</text>
+<rect x="346" y="546" width="586" height="65" rx="13" fill="#DCF4EC" stroke="none" stroke-width="1.5"/>
+<text x="639.0" y="586.5" font-size="20" font-weight="700" fill="#006B61" text-anchor="middle">有稳定改善就更新基线，再查剩余瓶颈。否则回退。</text>
+</svg>

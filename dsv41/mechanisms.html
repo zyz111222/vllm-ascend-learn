@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DSV4.1 87 组机制手册与审计台账 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="DeepSeek-V4.1 专题导航">
+    <a href="index.html">专题全景</a>
+    <a href="architecture.html">架构与源码精读</a>
+    <a href="versions.html">版本对照 (24 快照)</a>
+    <a href="mechanisms.html" aria-current="page">87 组机制与审计台账</a>
+    <a href="changes.html">上游提交检索 (8,436)</a>
+    <a href="tuning.html">调优实战与 Roofline</a>
+  </nav>
+
+  <header class="hero-panel">
+    <small>专题 04 / 04 · 2026-12-24 · main f6965d01 · 87 组机制 · 9,521 提交 · 334 提案</small>
+    <h1>DSV4.1 机制手册与审计台账</h1>
+    <p>把分散在 21 个版本端点与未合入 PR 中的 DeepSeek-V4.1 优化、保护与反例，按七类可观测量归纳为 87 组可反查的工程证据库。</p>
+  </header>
+
+  <div class="cross-banner">
+    <span><b>要把这些机制转化为下一轮新模型排期与任务单？</b> 通用方法论与交互式症状分诊工作台已独立沉淀在方法论专栏。</span>
+    <div class="cross-links">
+      <a class="pill-link" href="../methodology/planner.html#plan">打开交互式任务生成器 →</a>
+      <a class="pill-link" href="../methodology/index.html">阅读通用优化方法论 (6 图) →</a>
+      <a class="pill-link" href="tuning.html">查看 650E 与 Roofline 实测 →</a>
+    </div>
+  </div>
+
+  <div class="controls">
+    <a href="#axes-sec">七类优化归因轴</a> ·
+    <a href="#cases">三个 128K 案例</a> ·
+    <a href="#round">多组争卡评审</a> ·
+    <a href="#catalog">87 组机制索引</a> ·
+    <a href="#audit">9,521 提交与 334 提案台账</a>
+  </div>
+
+  <p id="scope"></p>
+  <aside>先问慢在哪个阶段。P 端处理提示词，D 端逐步生成。首字时间 TTFT 包含排队、预填充、交接和首个输出。TPOT 衡量后续每个输出 token 的平均用时（输出只有 1 个 token 时不计算）。吞吐增加时，仍要看多少请求同时满足两项时延承诺。</aside>
+
+  <h2 id="axes-sec">一、七类优化：按最先改变的可观测量划分</h2>
+  <p>MoE、注意力、DSpark 只是代码位置。同一个 MoE 慢，可以源于路由不均、通信字节多、图外空隙或矩阵效率低。按<strong>最先预期发生变化的可观测量</strong>给 87 组案例分配主类；点开可看首个实验、放弃条件与一键筛选对应机制。分类顺序不代表优先级。</p>
+  <div id="axes"></div>
+
+  <h2 id="cases">二、同样是 128K，为什么先改的地方不同？</h2>
+
+  <h3>① 热前缀先算能留多少，再决定要不要调算子</h3>
+  <p><a data-pr="22892"></a> 的 A3 1P1D、W4A8、MRv2、<code>FULL_DECODE_ONLY</code>、DSpark K=5 实验里，只有 D 做草稿生成，P 仍要为 D 生成上下文 KV。启用 <code>prefill_context_kv_only</code> 后，P 不再为后续起草保留整套权重和图，每 die 的 KV 空间从 7.76 增至 11.58 GiB（约 1.97M → 2.94M token），D 端不变。</p>
+  <p>20 种前缀 × 117,964 = <b>2,359,280 token</b>，恰好落在两个名义容量之间。每次再加 13,108 个后缀 token、输出 100、并发 16：两组均成功 100/100，TTFT 中位数 <b>64.20 → 28.91 s</b>，输出吞吐 <b>22.05 → 49.42 tok/s</b>。容量增加约 49% 为何吞吐翻倍？值得验证的解释是重复前缀从经常被逐出变成能留下来。</p>
+  <p><b>如何推翻这个解释：</b>固定到达序列，扫描 8、20、32 种前缀，先清空缓存再按相同顺序预热，记录实际命中 token、被逐出块、活跃后缀和重算行数。名义容量没有扣除页尾、后缀和并发占用。若两端都能放下时仍有同幅提升，转查省掉的 draft 计算和排队，不得把全部变化归给缓存。</p>
+
+  <h3>② 冷长文先减工作量，再看分片值不值得</h3>
+  <p><a data-pr="26129"></a> 允许远离结尾的非末块省掉 L20–L39 的解码重放，切分层仍写 KV。先算每条请求的尾段起点，再看本地整批是否都满足条件，跨 DP 还需一致。128K 下改变每轮预算 2K–32K，P 端报告改善 <b>1.75%–5.25%</b>。验证时务必把一条请求推进尾段或打开 prompt logprobs，检查路径回退与结果一致性。</p>
+  <pre><code>tail_start = prefill_len_np[:num_reqs] - skip_min_remaining
+skip_all_local = bool((tail_eligible &amp; (seq_lens &lt;= tail_start)).all())</code></pre>
+  <small>已裁剪 · main f6965d01 · <a data-rev="f6965d01" data-file="decoder_replay_state.py#L461-L473">vllm_ascend/models/deepseek_v41/decoder_replay_state.py L461–473</a> · <a href="architecture.html#replay">重放逐行推演</a></small>
+
+  <p>再看另一组独立的 <a data-pr="20374"></a>（A3 16 卡 W4A8、TP1 EP16、32K → 1、并发 16，先本地压缩再收集）：</p>
+  <div class="gridtable"><table><thead><tr><th>拓扑</th><th>原 tok/s</th><th>优化后 tok/s</th><th>相对提升</th></tr></thead><tbody>
+  <tr><td>PCP4 / DP4</td><td>65,269.8</td><td>67,308.6</td><td>+3.12%</td></tr>
+  <tr><td>PCP16 / DP1</td><td>44,708.8</td><td>50,369.0</td><td>+12.66%</td></tr>
+  </tbody></table></div>
+  <p>PCP16 省掉的重复工作比例更高，绝对吞吐仍落后于 PCP4。只跑一轮时应先复验 PCP4，并把跨卡字节、压缩耗时与最慢 rank 等待一起抓出来。这两项来自不同实验，严禁直接相加。</p>
+
+  <h3>③ D 端问谁消费了结果，再决定融合还是复用</h3>
+  <p><a data-pr="24482"></a> 在 950DT、B64、128K 下，C1 索引从原 QSLI 的 <code>77.35 μs</code> 换实现后升到 <code>90.84 μs</code>，复用生产层候选调度才降到 <code>38.48 μs</code>；C2 评分路径从 <code>471.87</code> 降到 <code>143.79 μs</code>。服务稳态输出吞吐 +6.2%，TTFT P95 却增加 10.1%。先把生产层、消费层、有效行和缓存寿命画清，再给每条路径各做一次关断实验。<a href="architecture.html#index">读索引源码</a></p>
+  <p><a data-pr="26531"></a> 暴露了复用的反面：校准时 C2 需要可写临时页。假设有 12 块和 3 个活跃请求，末尾 9、10、11 留给写入，读表按 9 取余只能落在 0–8，用原页会污染读取。测试要覆盖请求数变化、最小剩余空间和重复图重放。</p>
+  <pre><code>first = self.num_blocks - num_reqs
+ring = tables[self.ring_groups[0]]
+pages = torch.arange(first, self.num_blocks, dtype=ring.dtype, device=ring.device)
+# …
+table[:num_reqs].remainder_(first)</code></pre>
+  <small>已裁剪 · main f6965d01 · <a data-rev="f6965d01" data-file="calibration.py#L51-L61">vllm_ascend/models/deepseek_v41/calibration.py L51–61</a> · <a href="tuning.html#wins">再看六个容易漏的细节</a></small>
+
+  <h3 id="round">多组争卡评审实例 · 热前缀首字慢</h3>
+  <p>假定新任务与 <a data-pr="22892"></a> 一样采用 A3、1P1D、W4A8 和 DSpark。评审会上同时提出三件事：释放 P 端资源、把页描述搬到设备生成、优化 D 端稀疏索引。排先后只需先回答一个问题：<b>目标请求究竟在等谁？</b></p>
+  <div class="gridtable"><table class="decide"><thead><tr><th>谁拿第一轮资源</th><th>同时交付什么证据</th><th>什么结果会推翻当前排期</th></tr></thead><tbody>
+  <tr><td>服务组先拿卡</td><td>目标并发与低载各复放同一轨迹。每条慢请求对齐排队、P 命中和重放、交接、D 首次执行。先固定前缀数，再扫复用距离。</td><td>低载正常且高载只涨排队，改排服务组的切块和准入对照。P 时间不变、交接变慢，调传输组查首读等待。</td></tr>
+  <tr><td>缓存组并行算容量</td><td>20 种前缀的名义工作集跨越新旧容量。查启动参数、P 端资源与预热记录，按请求关联逐出、重算与 TTFT。若成立，首个改动只切 P 端开关。</td><td>原版本已省掉该副本，直接退出。命中没有变化但 TTFT 降低，则重查草稿计算或排队，不把收益记为缓存复用。</td></tr>
+  <tr><td>运行时组离线查取回</td><td>当 P 稳定命中，用相同 token 数比较页描述构造、H2D 与消费者等待。<a data-pr="25405"></a> 的 268 → 0 来自 950DT 组合改动，只借它的观测方法。</td><td>A3 未走这条路径就撤销对应开发。实际存在小拷贝且阻塞首读时，先做一次批量搬运对照，再决定要不要写设备内核。</td></tr>
+  <tr><td>算子组暂不占卡</td><td><a data-pr="24482"></a> 显示 D 端索引可加速。先确认慢请求的首个输出是否等这个核，D 端是否形成反压。</td><td>既不挡首字，也未形成反压，就转入 TPOT 备选。若 D 队列是根因，D 端实验提升到首位，同时监控首字回退。</td></tr>
+  </tbody></table></div>
+  <p><b>换组判据：</b>每轮只要一个因果判断，把“改动 → 预期事件 → 业务指标”并排记录。事件没变先查分派；事件变了、业务没变查覆盖或瓶颈转移；两者都变了再做关断复验。详见 <a href="../methodology/index.html#case">方法论分工图解</a> 或直接在 <a href="../methodology/planner.html#plan">交互式工作台</a> 演算排期。</p>
+
+  <h2 id="catalog">三、87 组优化与保护机制索引</h2>
+  <p>按优化方向、子系统或改动目的筛选 87 组机制（覆盖 712 个 PR），展开每条卡片可懒加载查看原始提交、所属版本与反查建议。支持通过 URL 参数（如 <code>?pr=24482</code> 或 <code>?axis=work</code>）直达指定条目。数字来自各自 PR 或关联复盘，未在本站重新跑卡。</p>
+  <div class="demo">
+    <div class="controls" id="filters">
+      <label>检索<input id="needle" type="search" placeholder="例如　空卡、C2、#24482"></label>
+      <label>优化方向<select id="kind"><option value="">全部</option></select></label>
+      <label>子系统<select id="area"><option value="">全部</option></select></label>
+      <label>目的<select id="intent"><option value="">全部</option></select></label>
+      <button id="reset">清空筛选</button>
+    </div>
+    <output id="num"></output>
+  </div>
+  <div id="book"></div>
+
+  <h2 id="audit">四、对抗性审查与 9,521 提交 / 334 提案审计台账</h2>
+  <ol>
+    <li><b>查漏：</b>按提交标题单搜 <code>main</code> 只得到 174 条。再搜 Git 正文、变更路径、变更前后含关键词的代码行（含英文别名、Engram、重放与槽位标识），另列 DSpark、EPLB、MegaMoE、HiSparse 等弱关联。下方可切换到“全部提交”或“无关键词”复核漏网改动。</li>
+    <li><b>尝试推翻“已包含”：</b><a data-pr="20519"></a> 是 <code>v0.32.0rc1</code> 祖先，但同一个标签也包含撤回它的 <a data-pr="21026"></a>；HC 的 <a data-pr="22187"></a> → <a data-pr="22637"></a> → <a data-pr="22673"></a> 只追最后有效状态；<a data-pr="27325"></a> 已在 <code>v0.35.0rc1</code>，<code>main</code> 的 <a data-pr="27513"></a> 编号不同，不能按编号差异记升级收益。<a href="versions.html#v35">对照源码快照</a></li>
+    <li><b>尝试推翻“更快”：</b><a data-pr="27408"></a> 的 JIT 变体控制降低重复编译，所列另一组吞吐却从 97,741 降到 96,326；<a data-pr="22128"></a> 的<a href="tuning.html#fusion">共享专家实验</a>在并发 306 和 432 给出不同结论。必须把启动、稳态、吞吐、尾时延分栏验收。</li>
+    <li><b>尝试推翻“已经上线”：</b>未合入 PR 单独检索（如 <a data-pr="23855"></a>）。即便代码在标签里，也要分别核对镜像与 wheel、默认值、启动覆盖、运行日志和算子轨迹，无法证明的部分不计现场收益。</li>
+  </ol>
+
+  <details><summary>仍在评审的方向怎样安排验证？（2026-12-24 快照）</summary>
+    <p>下列 PR 在采集快照时仍处于 <code>open</code> 状态，此处列为建议对照实验，不视为已交付能力：</p>
+    <ul>
+      <li><b>长上下文：</b><a data-pr="26349"></a> 合批搬运 PCP C2 元数据，<a data-pr="27687"></a> 去除重复上下文构造。固定每卡有效 token，分别计 H2D 次数、总字节和最慢卡等待，做两因素四组对照。</li>
+      <li><b>热前缀：</b><a data-pr="25766"></a> 融合重放阶段的 SWA 槽位规划。扫窗口与页边界前后一位，逐层比对写入槽和被保留旧槽，再对齐命中率测 TTFT。</li>
+      <li><b>短解码：</b><a data-pr="27895"></a> 与 <a data-pr="26202"></a> 分别探索低时延 MegaMoE 和 TP-MoE 融合。先核实两条分派路径是否互斥，按真实批大小、图档位和路由偏斜给出切换点。</li>
+      <li><b>容量与视觉：</b><a data-pr="26986"></a> 的 Engram SSD 卸载要测冷热读、并发读尾时延与节省的 HBM；<a data-pr="25835"></a> 的视觉对齐优化要固定图像 token 数，验证变长打包下图片顺序、输出一致性及整请求首字。</li>
+    </ul>
+  </details>
+
+  <details><summary>采集边界与 21 个固定版本端点</summary>
+    <p>Git 取 21 个固定端点的祖先并集，按 SHA 去重，日期取提交者日期。代码行比较从 2026-08-15 起覆盖 <code>vllm_ascend</code> 和 <code>csrc</code> 下指定源码扩展名，共 11,839 份文件内容。按行计数忽略顺序，合并提交的文件差异可能缺失。不同 SHA 的回移分别保留。PR 编号从提交标题末次括号编号提取；仅保存命中的路径，检索不含正文全文。</p>
+    <p>未合入列表按 GitHub 标题查询 <code>DeepSeek-V4.1</code>、<code>DSV4.1</code>、<code>DSV41</code> 或 <code>Engram</code>，日期为创建日。它是检索线索，未覆盖仅写在评审、非标准别名、私有分支或无关键词的全部共用优化。<a href="../scripts/audit.py">采集脚本</a> · <a href="../scripts/check_audit.py">自动化回归检查</a></p>
+    <div id="pins"></div>
+  </details>
+
+  <div class="demo">
+    <div class="controls" id="rawFilter">
+      <label>证据<select id="signal"></select></label>
+      <label>包含于<select id="branch"></select></label>
+      <label>筛选<input id="rawQ" type="search" placeholder="PR、标题、SHA、命中路径"></label>
+    </div>
+    <div class="controls">
+      <output id="total"></output>
+      <button id="back">上一页</button>
+      <button id="more">下一页</button>
+    </div>
+  </div>
+  <div id="ledger"></div>
+</main>
+<script src="../data/versions.js"></script>
+<script src="../data/mechanisms.js"></script>
+<script src="../data/auditRows.js"></script>
+<script src="../data/proposals.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/dsv41-playbook.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="dsv41/mechanisms.html"></script>
+</body>
+</html>

@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>新模型推理优化方法论 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="通用优化方法论导航">
+    <a href="index.html" aria-current="page">方法论全景（6 张图）</a>
+    <a href="planner.html">症状分诊与任务生成器</a>
+    <a href="../dsv41/mechanisms.html">DSV4.1 87 组机制手册</a>
+    <a href="../dsv41/tuning.html">DSV4.1 调优与 Roofline 实测</a>
+  </nav>
+
+  <header class="hero-panel">
+    <small>通用优化方法论 · 可跨模型迁移的工程决策与反证体系 · 2026-12-24</small>
+    <h1>vLLM-Ascend 新模型推理优化方法论</h1>
+    <p>先用数据与依赖找准挡住目标请求的那段时间，再以单变量对照、保守排序与对抗性审查驱动每一轮实验。</p>
+    <div class="badge-row">
+      <span class="badge teal">6 张矢量流程图</span>
+      <span class="badge">七类优化归因轴</span>
+      <span class="badge">DSV4.1 真实案例复盘</span>
+      <span class="badge amber">5 类对抗性反证门禁</span>
+    </div>
+  </header>
+
+  <div class="cross-banner">
+    <span><b>需要直接编排一轮新模型实验？</b> 在工作台中按症状筛选排查顺序、演算保守人日排序并一键导出 Markdown 任务单。</span>
+    <div class="cross-links">
+      <a class="pill-link" href="planner.html#plan">打开交互式任务生成器 →</a>
+      <a class="pill-link" href="../dsv41/mechanisms.html#catalog">检索 87 组机制与反例 →</a>
+    </div>
+  </div>
+
+  <div class="controls">
+    <a href="#overview">总览图</a> ·
+    <a href="#start">从慢请求定位</a> ·
+    <a href="#seven">七类优化分工</a> ·
+    <a href="#order">实验优先级</a> ·
+    <a href="#case">DSV4.1 分工实例</a> ·
+    <a href="#capacity">KV 容量验证</a> ·
+    <a href="#review">对抗性审查</a> ·
+    <a href="#card">首轮工作单</a>
+  </div>
+
+  <h2 id="overview">总览：从服务目标到可验证闭环</h2>
+  <p>面对一个刚接入的新模型，最容易陷入的误区是“凭直觉先改某个热点算子”或“把不同环境、不同口径的提速数字直接相加”。本方法论以<strong>目标与基线冻结 → 从计算/数据/等待定位阻塞 → 按保守成本选单变量实验 → 反证与回滚或替换基线</strong>四步闭环为核心，确保每一卡时都花在决定业务指标的关键路径上。</p>
+
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="images/00-新模型推理优化总览.svg" alt="新模型推理优化总览：确定目标和基线，从计算、数据和等待三方面定位七类优化，按优先级验证后回退、继续优化或验收">
+    </div>
+    <figcaption>
+      <span><b>图 00 · 新模型推理优化总览</b> — 图底以 DeepSeek-V4.1（DSV4.1）热前缀请求演示如何验证缓存容量。</span>
+      <a href="images/00-新模型推理优化总览.svg" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <h2 id="start">一、从慢请求定位瓶颈</h2>
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="images/01-推理优化全流程.svg" alt="先定目标和基线，定位阻塞后只改一项。质量或时延越界就回退，有稳定改善再更新基线">
+    </div>
+    <figcaption>
+      <span><b>图 01 · 推理优化全流程</b> — 固定目标与基线，单变量验证，质量或时延越界立即回退。</span>
+      <a href="images/01-推理优化全流程.svg" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <p><b>比如首字慢（TTFT 偏高）。</b>先追一条具体的慢请求，看它在排队、等缓存，还是等某张卡。<b>不能把各阶段的 P95 直接相加</b>，因为每一段最慢的往往不是同一条请求。</p>
+
+  <details open>
+    <summary>定位步骤 · 如何拆请求、分负载、选主指标</summary>
+    <p>假设业务反馈“热前缀首字还是慢”。第一件事是取同一批请求的到达、入队、获准执行、缓存取回、预填充（P）、跨机传输、解码（D）和首个输出时间。把请求 ID、各阶段的批次和各卡的 step 对齐。不同部署产出首个 token 的位置有差异，沿实际返回链向前追；异步重叠的区间只算一次。</p>
+    <p>先用固定回放做低负载、目标负载两档，再对问题负载分别做冷缓存和已预热两档。每次重建相同缓存初态，记录实际命中。按输入长度、输出长度和前缀复用距离分桶，找出哪一桶贡献了最多超时请求。</p>
+    <div class="gridtable">
+      <table class="decide">
+        <thead><tr><th>先看到什么</th><th>下一步取什么证据</th><th>优先交给谁</th></tr></thead>
+        <tbody>
+          <tr><td>低载正常，目标负载首字时延（TTFT）突增</td><td>看排队先涨在哪一端，再看该端服务时间、抢占和完成速率。D 端积压可让 P 端等不到可用资源</td><td>服务组先定位积压源，积压端再查每步耗时</td></tr>
+          <tr><td>热前缀的 TTFT 随复用距离突增</td><td>按请求对照重复 token、实际可复用 token、驱逐量、重算行数。完全不命中先查键和路径</td><td>缓存组先区分未命中、取回慢、命中后仍重算</td></tr>
+          <tr><td>低载也慢，设备有空档</td><td>从下一次消费回看最后到达的输入。CPU 晚提交、远端晚到、最慢卡晚到分别处理</td><td>运行时组和通信组共同标出首个阻塞点</td></tr>
+          <tr><td>首字正常，逐 token 时延（TPOT）差</td><td>看整步墙钟时间、实际提交 token 数、各卡有效行和算子分布。投机接受率高仍可能每步太贵</td><td>解码组先分清步耗时上升还是每步产出下降</td></tr>
+          <tr><td>只能在小批运行或一扩并发就抢占</td><td>分 P/D 统计常驻权重、图池、峰值临时区、可用物理 KV 页和最大在途量</td><td>内存组先查容量，再决定是否动调度</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>同一轮只定一个主目标。例如“固定卡数和到达轨迹，降低长前缀桶 TTFT P95，短请求 TPOT、质量和失败率守住约定值”。评估吞吐时使用<b>单位时间内同时达到质量与时延要求的请求数</b>，同时报告发出数、成功数、超时数和输出 token/s，防止靠丢弃慢请求抬高成绩。</p>
+  </details>
+
+  <h2 id="seven">二、七类优化：按省掉的成本分工</h2>
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="images/02-瓶颈与七类优化.svg" alt="按排队、命中后重算、设备等待和算子忙碌等信号，选择七类优化中的第一组对照">
+    </div>
+    <figcaption>
+      <span><b>图 02 · 瓶颈信号与七类优化映射</b> — 编号只标类别，不代表固定先后，优先处理挡住目标请求的那段时间。</span>
+      <a href="images/02-瓶颈与七类优化.svg" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <p>MoE、Attention、投机解码是代码位置，而不是优化分类。同一处 MoE 慢，可能源于路由偏斜、跨卡通信字节过大、图外主机空隙或矩阵效率低。因此按<strong>最先预期发生变化的可观测量</strong>将优化归入七类主轴；其余影响列为副作用，只在最终服务结果里记一次账。</p>
+
+  <div class="gridtable">
+    <table class="decide">
+      <thead><tr><th>方向与主责</th><th>从哪里下手</th><th>第一组单变量对照</th><th>继续或停止的依据</th></tr></thead>
+      <tbody>
+        <tr><td>① 减少重复计算 · 模型组 · 中高</td><td>从消费者倒推必要的层、行、候选索引和状态写入</td><td>同一切块只关闭一次重复选页，或只跳过一段无读者的计算</td><td>实际执行行或层数下降且结果一致才继续。尾块、logprobs 或跨层依赖缺状态就恢复</td></tr>
+        <tr><td>② 释放容量和提高复用 · 缓存组 · 中</td><td>找无消费者的常驻副本、过长的缓冲生命周期、不可分配的碎片</td><td>只去掉一份副本，扫工作集低于、接近、超过可用容量三档</td><td>依次看可分配页、驱逐、有效命中、重算。只多了空闲字节就查页预算和对齐</td></tr>
+        <tr><td>③ 减少搬运和格式转换 · 数据通路组 · 中</td><td>记录每个有效 token 的 HBM 读写、H2D 拷贝和跨卡字节</td><td>多个小包先合一次，大张量先取消一次连续化或让生产者直接写目标布局</td><td>同时看转换成本及首次消费等待。拷贝消失但已被覆盖，降低优先级</td></tr>
+        <tr><td>④ 均衡负载和隐藏等待 · 分布式组 · 高</td><td>按 rank 对齐到达、发起、完成及消费，区分晚到、传输和暴露等待</td><td>固定卡数，先均衡专家或分片负载。仍有可重叠的独立计算，再试异步</td><td>看最慢卡和整步。只改善平均值，或额外迁移抵消收益就撤回</td></tr>
+        <tr><td>⑤ 缩短主机和图开销 · 框架组 · 低至高</td><td>区分首次编译、重复编译、同步读回、图回退及稳态发射空洞</td><td>固定形状预热后交错动态形状，只缓存一项元数据或去掉一次同步</td><td>只改善冷启动就单独记账。同形不同值、缩批和空批须排除旧数据复用</td></tr>
+        <tr><td>⑥ 加速剩余算子 · 算子与量化组 · 高</td><td>按真实形状出现次数和未重叠耗时找热点，区分计算、访存与小尾块</td><td>先换已有后端，再分别试分块、融合、低精度，计入量化、补齐和转换</td><td>小批与大批分别验收。质量越界立即回退，形状仍在变时暂缓定制</td></tr>
+        <tr><td>⑦ 提高单位资源产出 · 调度组 · 中</td><td>同看排队、批填充、P/D 速率、抢占和每步有效提交数</td><td>固定到达轨迹，分开调分块预算、批上限、P/D 比例、投机步数 K</td><td>比较达标吞吐和各桶尾时延。饥饿、失败或显存越界时回退，改批形后重采热点</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <aside class="info">
+    <b>三处最容易漏算的小成本：</b>① 逐层重复生成的页描述要乘实际层数和步数；② 一个晚到的 rank 会让多张卡同时出现长通信事件，先找最晚的生产者；③ 投机多接受一个 token 也要扣掉验证和草稿时间，应按“同一窗口总步耗时 ÷ 最终提交 token 总数”衡量，再用单请求 TPOT 验证。
+  </aside>
+
+  <h2 id="order">三、怎样安排第一轮工作与实验优先级</h2>
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="images/03-实验优先级.svg" alt="算例中，B 和 C 都能补足 100 ms 的首字时延差距，B 只需两个人日">
+    </div>
+    <figcaption>
+      <span><b>图 03 · 实验优先级演算</b> — 能单项补齐差距的先选投入最小的；无单项够用时按“保守改善量 ÷ 剩余人日”排序。</span>
+      <a href="images/03-实验优先级.svg" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <p>先做能低成本排除错误方向的证伪实验；下游算子依赖的输入形状还在变化时，先完成上游裁剪。拿到可比的服务对照后，再按目标差距和剩余人日决策。</p>
+
+  <details open>
+    <summary>五个阶段如何交接，三轮配对对照如何排期</summary>
+    <div class="gridtable">
+      <table class="decide">
+        <thead><tr><th>阶段</th><th>谁可以并行做</th><th>交接条件</th></tr></thead>
+        <tbody>
+          <tr><td>0 · 基线与准入</td><td>服务组冻结请求和指标，模型组给参考输出，平台组核对版本、实际配置、回退及每卡峰值</td><td>参考路径正确，目标负载能稳定完成。出现错算、挂死或 OOM 先消除阻断，重新建立基线</td></tr>
+          <tr><td>1 · 定位</td><td>同一份稳态时间线分给缓存、通信、运行时和算子组离线分析。按 P/D 收齐所有节点与 rank，注明有效 step</td><td>每组给一条可推翻的解释，标出具体请求、等待区间、计数器和反例。只有热点排名的先补证据</td></tr>
+          <tr><td>2 · 选实验</td><td>共用一套卡时串行跑单变量，其余人在离线样本上核查依赖和准备回退</td><td>先做成本低、能区分多个解释的对照。无预期中间变化就停，重新定位</td></tr>
+          <tr><td>3 · 决定投入</td><td>技术负责人按规则选一个主改动，测试组独立准备反例</td><td>非采集模式交错跑基线和候选。结果跨轮稳定、质量和尾时延均过线才替换基线</td></tr>
+          <tr><td>4 · 重新排序</td><td>服务组回放全量流量，相关组重看瓶颈和形状分布</td><td>目标已满足就停止。仍有缺口，只按新基线计算下一项增量</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><b>排期算例：</b>假设同一流量下 TTFT P95 还差 100 ms，三项候选各有三轮配对结果，其他约束均达标。取各轮改善最小值作保守排序（不冒充统计置信下界）：</p>
+    <div class="gridtable">
+      <table class="decide">
+        <thead><tr><th>候选改动</th><th>三轮配对节省（ms）</th><th>剩余人日</th><th>排期决定</th></tr></thead>
+        <tbody>
+          <tr><td>A · 合并元数据提交</td><td>65 / 60 / 72</td><td>1</td><td>每人日改善大，但单项补不齐 100 ms 缺口</td></tr>
+          <tr><td>B · 复用已有索引</td><td>115 / 108 / 121</td><td>2</td><td><b>首选：</b>单项可达标且比 C 成本更低，先做 B</td></tr>
+          <tr><td>C · 定制融合核</td><td>162 / 145 / 150</td><td>5</td><td>留作备选，B 达标后即停止追加开发</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>若只剩 1 人日，可先用 A 缩小缺口并记录保守剩余差距 40 ms。若两项都消除了同一段等待，必须从其中一项已生效的版本重测另一项，严禁静态相加。</p>
+  </details>
+
+  <h2 id="case">四、DSV4.1 评审实例：热前缀首字慢，先把卡给谁？</h2>
+  <p>同一条热前缀慢请求，缓存组看预填充端（P），数据通路组看 H2D 小拷贝，算子组看解码端（D）索引核。<strong>谁能证明目标请求正在等自己负责的那一步，谁先拿基准卡做对照。</strong></p>
+
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="images/04-DSV41分工与决策.svg" alt="DSV4.1 三组并行查证，分别观察缓存驱逐、小拷贝阻塞和 D 端反压，再选一个上卡实验">
+    </div>
+    <figcaption>
+      <span><b>图 04 · DSV4.1 跨组并行查证与单卡实验裁决</b> — 场景取自 <a data-pr="22892">#22892</a>（A3 1P1D W4A8 MRv2 DSpark K=5）。</span>
+      <a href="images/04-DSV41分工与决策.svg" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <details open>
+    <summary>另外两组的判断依据 · 为什么不直接照搬 950 上的小拷贝和稀疏索引优化</summary>
+    <p><b>数据通路组先离线看依赖。</b><a data-pr="25405">#25405</a> 的 950DT、128K 输入、输出 1、并发 64、命中 90.039% 组合实验中，页描述 H2D 事件由 268 次降到 0。迁移到 A3 前先核查是否存在同一条路径、拷贝完成是否阻塞首个消费者；只有两点都成立，才安排批量构表对照。若命中后执行行数仍很大，应先查 <a href="../dsv41/architecture.html#replay">SWA 有界重放生效条件</a>。</p>
+    <p><b>算子组先核实 D 是否拖住首字。</b><a data-pr="24482">#24482</a> 的 950、B64、128K 微基准中，C1 从 77.35 μs 换实现后升至 90.84 μs，复用生产层候选后才降至 38.48 μs；C2 从 471.87 降至 143.79 μs。该项另报服务稳态输出吞吐提高 6.2%，但 TTFT P95 增加 10.1%。这说明必须拆开测“换核”和“少做一次”，且首字受限的项目必须单独验收尾时延。D 不挡首字且无反压时，该项转入 TPOT 备选池。</p>
+    <p><b>本轮裁决：</b>先用低成本计数确认驱逐。驱逐随工作集明显上升时，第一组对照给 P 端缓存；稳定高命中且存在阻塞拷贝时给数据通路组；D 端先积压时先查 D 步耗时。三者都不成立则退回请求时间线，不从现有提案中硬选。</p>
+  </details>
+
+  <h3 id="capacity">P 端多出的空间能留下多少前缀？（容量验证与源码对照）</h3>
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="images/05-KV容量验证.svg" alt="前缀约 236 万 token，介于约 197 万和 294 万两档容量之间。用新路径限页对照隔离容量的贡献">
+    </div>
+    <figcaption>
+      <span><b>图 05 · KV 容量门槛与三组隔离对照（A/B/C）</b> — 区分“空间变大避免逐出”与“路径变动”各自贡献。</span>
+      <a href="images/05-KV容量验证.svg" target="_blank" rel="noopener">新标签打开原图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <p><b>历史实测：</b><a data-pr="22892">#22892</a> 启用 <code>prefill_context_kv_only</code> 后，P 每 die 可用 KV 由 7.76 增至 11.58 GiB（名义容量约 197 万 → 294 万 token），20 种 118K 前缀总量约 236 万 token 恰好跨过阈值，首字中位数从 <b>64.20 s 降至 28.91 s</b>，输出吞吐从 <b>22.05 增至 49.42 tok/s</b>。但仅凭容量与吞吐同涨不能证明容量贡献了 100% 收益，仍需通过 A/B/C 限页对照隔离。</p>
+
+  <details>
+    <summary>展开容量验证表与 P 端源码片段（_init_draft_oproj_pool）</summary>
+    <div class="gridtable">
+      <table class="decide">
+        <thead><tr><th>顺序</th><th>同一批请求上观察什么</th><th>哪种反例会改变排期</th></tr></thead>
+        <tbody>
+          <tr><td>1 · 确认实际省出页数</td><td>仅切 P 端选项，记录逐项分配和初始化后物理 KV 页数；D 配置、负载和预热一致</td><td>显存空闲增加但 KV 页数不变 → 查显式预算、组间配比与块对齐</td></tr>
+          <tr><td>2 · 确认工作集跨过门槛</td><td>扫描不同前缀数量（如 8 / 20 / 32），比较驱逐、命中 token 与执行行数</td><td>小工作集也同样变快 → 查草稿预热/调度预留或其他路径变化</td></tr>
+          <tr><td>3 · 隔离容量贡献</td><td>受支持时将新路径可用 KV 页限回旧值，与新路径全容量、旧路径原容量三组对照</td><td>限回旧容量仍保留大部分改善 → 容量解释不充分</td></tr>
+          <tr><td>4 · 决定是否转向</td><td>非采集报告 TTFT P50/P95、TPOT、完成率、有效吞吐与每端队列</td><td>命中稳定仍慢 → 转查取回、重放与拷贝；D 先积压则先治 D</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>P 端跳过草稿 <code>o_proj</code> 工作区预留的核心源码（已裁剪，<a href="https://github.com/vllm-project/vllm-ascend/blob/6e6a0d53074c8353ddab1dce71f27274fbd2b726/vllm_ascend/models/deepseek_v4/dspark.py#L109-L117">6e6a0d530 · deepseek_v4/dspark.py L109–117</a>，V4.1 复用该函数）：</p>
+    <pre><code>def _init_draft_oproj_pool(layers: nn.ModuleDict, vllm_config: VllmConfig) -&gt; OProjBufferPool:
+    pool = OProjBufferPool()
+    if vllm_config.speculative_config.prefill_context_kv_only:
+        return pool
+    for layer in layers.values():
+        impl = layer.self_attn.dsa_attn.dsa_attn.impl
+        impl._oproj_buffer_pool = pool
+        impl.reserve_oproj_buffers(torch.device(current_platform.device_type), vllm_config.model_config.dtype)
+    return pool</code></pre>
+    <p>提前返回仅证明跳过了工作区预留，完整改动还涵盖非共享参数与预热路径，不能把全部端到端收益简单归因于这几行代码。</p>
+  </details>
+
+  <h2 id="review">五、对抗性审查：主动寻找让结论失效的场景</h2>
+  <p>验收前必问三句：<strong>旧版本是否已经含这项收益？离开采集环境是否还快？短请求和长尾有没有变差？</strong></p>
+
+  <div class="gridtable">
+    <table class="decide">
+      <thead><tr><th>有人提出</th><th>评审时要求出示的反证测试</th><th>不通过时怎么处理</th></tr></thead>
+      <tbody>
+        <tr><td>版本升级带来了这项收益</td><td>核对合入提交、发行包含、镜像实际文件和补丁、启动解析值、运行分支、旧成绩是否已含，逐项分列</td><td>旧基线已有的能力只记覆盖，移出增量</td></tr>
+        <tr><td>缓存命中等于省掉对应计算</td><td>对照本地命中、外部命中、实际读回、重放行和最终输出；禁复用重跑边界请求</td><td>缺页或错读先修正确性；P 命中不能替代 D 加载证据</td></tr>
+        <tr><td>采集里省了很多时间</td><td>固定版本与请求，预热后测未采集的交错 A/B 和同配置 A/A；检查慢请求是否真在等该事件</td><td>只在采集时成立的差异只作定位线索，不作收益结论</td></tr>
+        <tr><td>合起来收益会更大</td><td>对同一基线跑 00 / 10 / 01 / 11 四组，按相同负载算组合相对最佳单项的净增量</td><td>互斥则分别报告；出现回退按单项关断查重叠、图档位和显存变化</td></tr>
+        <tr><td>普遍适合新模型</td><td>试短长混合、冷暖缓存、页边界前后、空 rank、缩批、投机拒绝及高压长尾，对照参考输出与业务质量</td><td>只对通过的模型、硬件、角色和形状放行，写明边界与回退命令</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="card">六、新模型首轮工作单（可复制执行）</h2>
+  <p>每个候选实验一张清单，相关团队共用一份基线；也可以直接在<a href="planner.html#plan">交互式任务生成器</a>里选择症状并一键导出个性化 Markdown 清单。</p>
+  <ol>
+    <li><b>服务负责人定目标</b> — 固定模型与权重、卡型与卡数、拓扑、负载桶与占比、到达方式、缓存初态、主指标、目标值、质量和尾时延红线。</li>
+    <li><b>平台负责人锁基线</b> — 固定镜像与实装版本、Core 与 Ascend 提交和补丁、CANN、启动命令、运行分支、参考输出、A/A 波动及每端资源预算。</li>
+    <li><b>定位负责人提假设</b> — 给出具体请求 ID、角色、最慢 rank、阻塞区间、七类中的主方向、预期变化的中间量、最强竞争解释。</li>
+    <li><b>评审人排顺序</b> — 指定最便宜的证伪对照、前置依赖、剩余人日和卡时、并行离线分工、唯一上卡变量、换方向条件。</li>
+    <li><b>测试负责人验收</b> — 记录各轮配对值、成功与失败分母、质量和分桶尾时延、反例结果、原始日志和时间线位置、回退命令、是否替换基线。</li>
+  </ol>
+
+  <div class="cross-banner">
+    <span><b>下一步延伸：</b> 用交互工作台生成可导出任务单，或进入 DSV4.1 专题查阅真实 87 组机制台账与 650E / 28 核实测。</span>
+    <div class="cross-links">
+      <a class="pill-link" href="planner.html">交互式分诊与规划台 →</a>
+      <a class="pill-link" href="../dsv41/mechanisms.html">87 组机制与 9,521 提交台账 →</a>
+      <a class="pill-link" href="../dsv41/tuning.html">DSV4.1 调优与 Roofline 实测 →</a>
+    </div>
+  </div>
+</main>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="methodology/index.html"></script>
+</body>
+</html>

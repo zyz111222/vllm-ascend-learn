@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="744" viewBox="0 0 960 744" role="img" aria-labelledby="ttl desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title id="ttl">vLLM-Ascend  新模型推理优化总览</title><desc id="desc">先定主目标，沿慢请求定位七类瓶颈。选一项做对照，验收后更新基线或回退。底部展示 DSV4.1 如何验证容量假设。</desc>
+<defs>
+<marker id="head658498" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#658498"/></marker>
+<marker id="head006B61" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#006B61"/></marker>
+<marker id="headA44A15" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#A44A15"/></marker>
+<marker id="head225BA6" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#225BA6"/></marker>
+</defs>
+<rect x="0" y="0" width="960" height="744" rx="18" fill="#F7FAFB" stroke="none" stroke-width="1.5"/>
+<rect x="28" y="23" width="55" height="42" rx="10" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="55" y="52" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">00</text>
+<text x="100" y="55" font-size="29" font-weight="700" fill="#132F45" text-anchor="start">vLLM-Ascend  新模型推理优化总览</text>
+<path d="M28 83 L932 83" stroke="#D3E1E8" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="932" y="54" font-size="19" font-weight="700" fill="#455F72" text-anchor="end">从慢请求到实验决策</text>
+<rect x="28" y="100" width="282" height="80" rx="13" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="169.0" y="134.0" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">先选一个目标</text>
+<text x="169.0" y="162.0" font-size="18" font-weight="400" fill="#E3F4FF" text-anchor="middle">首字时延、逐字时延或吞吐</text>
+<path d="M312 140 L345 140" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="348" y="100" width="264" height="80" rx="13" fill="#FFFFFF" stroke="#D2E0E6" stroke-width="1.5"/>
+<text x="480.0" y="134.0" font-size="22" font-weight="700" fill="#132F45" text-anchor="middle">固定一组基线</text>
+<text x="480.0" y="162.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">版本、卡数、流量和缓存</text>
+<path d="M614 140 L647 140" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="650" y="100" width="282" height="80" rx="13" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="791.0" y="134.0" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">找出慢请求在等谁</text>
+<text x="791.0" y="162.0" font-size="18" font-weight="400" fill="#E3F4FF" text-anchor="middle">对齐排队、预填充和解码</text>
+<path d="M788 181 L788 203 L172 203" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M172 203 L172 225" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<path d="M480 203 L480 225" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<path d="M788 203 L788 225" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="28" y="228" width="288" height="171" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="172" y="263" font-size="21" font-weight="700" fill="#225BA6" text-anchor="middle">算得多，还是算得慢？</text>
+<path d="M45 279 L299 279" stroke="#225BA6" stroke-width="1" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="60" y="322" font-size="22" font-weight="700" fill="#225BA6" text-anchor="middle">①</text>
+<text x="83" y="322" font-size="20" font-weight="400" fill="#132F45" text-anchor="start">裁掉重复计算</text>
+<text x="60" y="368" font-size="22" font-weight="700" fill="#225BA6" text-anchor="middle">⑥</text>
+<text x="83" y="368" font-size="20" font-weight="400" fill="#132F45" text-anchor="start">优化必要算子与量化</text>
+<rect x="336" y="228" width="288" height="171" rx="13" fill="#DCF4EC" stroke="none" stroke-width="1.5"/>
+<text x="480" y="263" font-size="21" font-weight="700" fill="#006B61" text-anchor="middle">数据留得住、送得快吗？</text>
+<path d="M353 279 L607 279" stroke="#006B61" stroke-width="1" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="368" y="322" font-size="22" font-weight="700" fill="#006B61" text-anchor="middle">②</text>
+<text x="391" y="322" font-size="20" font-weight="400" fill="#132F45" text-anchor="start">释放容量、复用 KV</text>
+<text x="368" y="368" font-size="22" font-weight="700" fill="#006B61" text-anchor="middle">③</text>
+<text x="391" y="368" font-size="20" font-weight="400" fill="#132F45" text-anchor="start">减少搬运与格式转换</text>
+<rect x="644" y="228" width="288" height="171" rx="13" fill="#FFF0DB" stroke="none" stroke-width="1.5"/>
+<text x="788" y="263" font-size="21" font-weight="700" fill="#A44A15" text-anchor="middle">时间花在等谁？</text>
+<path d="M661 279 L915 279" stroke="#A44A15" stroke-width="1" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="676" y="310" font-size="22" font-weight="700" fill="#A44A15" text-anchor="middle">④</text>
+<text x="699" y="310" font-size="20" font-weight="400" fill="#132F45" text-anchor="start">均衡分片、隐藏通信</text>
+<text x="676" y="344" font-size="22" font-weight="700" fill="#A44A15" text-anchor="middle">⑤</text>
+<text x="699" y="344" font-size="20" font-weight="400" fill="#132F45" text-anchor="start">减少主机与图开销</text>
+<text x="676" y="378" font-size="22" font-weight="700" fill="#A44A15" text-anchor="middle">⑦</text>
+<text x="699" y="378" font-size="20" font-weight="400" fill="#132F45" text-anchor="start">调批次与每步产出</text>
+<path d="M172 400 L172 420 L480 420" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M788 400 L788 420 L480 420" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M480 400 L480 440" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="28" y="443" width="904" height="63" rx="13" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="480" y="483" font-size="21" font-weight="700" fill="#FFFFFF" text-anchor="middle">先修错算和显存不足 → 优先验证能达标、代价低的改动 → 每轮只改一项</text>
+<path d="M172 507 L172 530" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<path d="M480 507 L480 530" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<path d="M788 507 L788 530" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="28" y="533" width="288" height="74" rx="13" fill="#FFF0DB" stroke="none" stroke-width="1.5"/>
+<text x="172.0" y="564.0" font-size="21" font-weight="700" fill="#A44A15" text-anchor="middle">无收益或指标越界</text>
+<text x="172.0" y="592.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">立即回退，重新定位</text>
+<rect x="336" y="533" width="288" height="74" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="480.0" y="564.0" font-size="21" font-weight="700" fill="#225BA6" text-anchor="middle">稳定改善，仍有差距</text>
+<text x="480.0" y="592.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">更新基线，再查慢请求</text>
+<rect x="644" y="533" width="288" height="74" rx="13" fill="#DCF4EC" stroke="none" stroke-width="1.5"/>
+<text x="788.0" y="564.0" font-size="21" font-weight="700" fill="#006B61" text-anchor="middle">各项达标</text>
+<text x="788.0" y="592.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">保留配置、适用范围和证据</text>
+<rect x="28" y="629" width="904" height="95" rx="14" fill="#FFFFFF" stroke="#BCD3DB" stroke-width="1.5"/>
+<rect x="28" y="629" width="9" height="95" rx="4" fill="#006B61" stroke="none" stroke-width="1.5"/>
+<text x="53" y="664" font-size="20" font-weight="700" fill="#006B61" text-anchor="start">DSV4.1  示例</text>
+<text x="53" y="700" font-size="19" font-weight="700" fill="#132F45" text-anchor="start">热前缀首字慢</text>
+<text x="319" y="664" font-size="20" font-weight="700" fill="#006B61" text-anchor="middle">先看驱逐量</text>
+<text x="319" y="700" font-size="18" font-weight="400" fill="#132F45" text-anchor="middle">工作集越大，驱逐越多？</text>
+<text x="557" y="664" font-size="20" font-weight="700" fill="#006B61" text-anchor="middle">走方向 ②</text>
+<text x="557" y="700" font-size="18" font-weight="400" fill="#132F45" text-anchor="middle">同路径只改 P 端页数</text>
+<text x="803" y="664" font-size="20" font-weight="700" fill="#006B61" text-anchor="middle">验证容量贡献</text>
+<text x="803" y="700" font-size="18" font-weight="400" fill="#132F45" text-anchor="middle">重算和首字时延都降？</text>
+<path d="M186 657 L214 657" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<path d="M421 657 L449 657" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<path d="M662 657 L690 657" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+</svg>

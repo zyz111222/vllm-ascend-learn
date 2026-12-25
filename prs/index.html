@@ -234,8 +234,8 @@
     </p>
     <div class="hero-stats">
       <div class="stat-box">
-        <div class="stat-val">5 篇 PR</div>
-        <div class="stat-lbl">#23346 · #22872 · #23855 · #22716 · #21892</div>
+        <div class="stat-val">5 篇精解 + 11 履历</div>
+        <div class="stat-lbl">#23855 · #23346 · #22872 · #22716 · #21892 及历史合入</div>
       </div>
       <div class="stat-box">
         <div class="stat-val">3 篇专题</div>
@@ -484,6 +484,137 @@
     </div>
   </section>
 
+  <!-- Historical Upstream PR Track Record -->
+  <section id="history-prs">
+    <div class="section-head">
+      <h2>全部个人上游 PR 履历（含历史合入记录）</h2>
+    </div>
+    <div class="matrix-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>PR 编号</th>
+            <th>状态 / 日期</th>
+            <th>主题与改动核心</th>
+            <th>所属领域</th>
+            <th>站内延伸</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="https://github.com/vllm-project/vllm-ascend/pull/23855" target="_blank" rel="noopener"><strong>#23855</strong></a></td>
+            <td><span class="badge badge-amber">Open</span></td>
+            <td>DeepSeek-V4.1 HiSparse 独立适配（零 Core Monkey-Patch + Ring 单层拆分 + 动态 SWA 打包）</td>
+            <td>HiSparse · DSV4.1</td>
+            <td><a href="pr-23855/index.html">设计走读 →</a></td>
+          </tr>
+          <tr>
+            <td><a href="https://github.com/vllm-project/vllm-ascend/pull/23346" target="_blank" rel="noopener"><strong>#23346</strong></a></td>
+            <td><span class="badge badge-green">已拆解</span></td>
+            <td>Ascend A5 小批量 Eager 多流重叠动态门控 &amp; <code>AscendDSAV41Impl</code> Indexer 开关修复</td>
+            <td>多流重叠 · DSA</td>
+            <td><a href="pr-23346/index.html">全景拆解 →</a></td>
+          </tr>
+          <tr>
+            <td><a href="https://github.com/vllm-project/vllm-ascend/pull/22872" target="_blank" rel="noopener"><strong>#22872</strong></a></td>
+            <td><span class="badge badge-green">已拆解</span></td>
+            <td>DeepSeek-V4 W4A8MXFP / PCP=4 异步 O-Proj AllGather、零拷贝直通与本地预路由 TopK</td>
+            <td>量化 · PCP · MoE</td>
+            <td><a href="pr-22872/index.html">全景拆解 →</a></td>
+          </tr>
+          <tr>
+            <td><a href="https://github.com/vllm-project/vllm-ascend/pull/22716" target="_blank" rel="noopener"><strong>#22716</strong></a></td>
+            <td><span class="badge badge-green">Merged · 2026-12-02</span></td>
+            <td>16-Row 子页 <code>PA_BSND</code> 零拷贝重解释 + 统一 C8/BF16 Staged Prefill 与 PCP Padding 修复</td>
+            <td>HiSparse · KV 布局</td>
+            <td><a href="pr-22716/index.html">代码走读 →</a></td>
+          </tr>
+          <tr>
+            <td><a href="https://github.com/vllm-project/vllm-ascend/pull/21892" target="_blank" rel="noopener"><strong>#21892</strong></a></td>
+            <td><span class="badge badge-green">Merged · 2026-11-20</span></td>
+            <td>PCP × HiSparse 首个合入实现（双行布局、跨 rank KV 通信、Graph/MTP/PD 契约）</td>
+            <td>PCP × HiSparse</td>
+            <td><a href="pr-21892/index.html">14 图全景 →</a></td>
+          </tr>
+          <tr>
+            <td><a href="https://github.com/vllm-project/vllm-ascend/pull/20570" target="_blank" rel="noopener"><strong>#20570</strong></a></td>
+            <td><span class="badge badge-green">Merged · 2026-11-05</span></td>
+            <td><code>[BugFix][SpecDecode] Allow disabled drafts to inherit EPLB collection phase</code>（commit <code>9598fe878</code>）</td>
+            <td>投机解码 · EPLB</td>
+            <td><a href="../wiki/load-balancing.html">EPLB 百科</a></td>
+          </tr>
+          <tr>
+            <td><a href="https://github.com/vllm-project/vllm-ascend/pull/8375" target="_blank" rel="noopener"><strong>#8375</strong></a> · <a href="https://github.com/vllm-project/vllm-ascend/pull/8318" target="_blank" rel="noopener"><strong>#8318</strong></a></td>
+            <td><span class="badge badge-green">Merged · 2026-04-20</span></td>
+            <td>Conv3d → linear 算子路径性能优化（<code>#8318</code>）与 <code>forward_native</code> 实现及单元测试补齐（<code>#8375</code>）</td>
+            <td>底层算子 · 视觉前向</td>
+            <td><a href="../modules/operators-fusion.html">融合算子栈</a></td>
+          </tr>
+          <tr>
+            <td>
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/5556" target="_blank" rel="noopener">#5556</a> ·
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/6837" target="_blank" rel="noopener">#6837</a> ·
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/10840" target="_blank" rel="noopener">#10840</a> ·
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/11136" target="_blank" rel="noopener">#11136</a> ·
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/12074" target="_blank" rel="noopener">#12074</a> ·
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/12271" target="_blank" rel="noopener">#12271</a> ·
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/12615" target="_blank" rel="noopener">#12615</a> ·
+              <a href="https://github.com/vllm-project/vllm-ascend/pull/12629" target="_blank" rel="noopener">#12629</a>
+            </td>
+            <td><span class="badge badge-blue">Merged · 2026-01 ~ 07</span></td>
+            <td>PaddleOCR-VL 多模态模型适配文档与 Atlas 310P 部署教程系列完善</td>
+            <td>多模态 · 310P 文档</td>
+            <td><a href="../guides/index.html">41 篇特性指南</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Cross Entry to DSV4.1 Panorama & Methodology -->
+  <section id="dsv41-cross">
+    <div class="section-head">
+      <h2>DSV4.1 工程实战与优化方法论交叉入口</h2>
+    </div>
+    <div class="topic-grid">
+      <div class="topic-card">
+        <div>
+          <span class="badge badge-violet">DSV4.1 · 全景专题</span>
+          <h3><a href="../dsv41/index.html">DeepSeek-V4.1 双轨知识全景</a></h3>
+          <p>一页打通 V3→V4→V4.1 架构跃迁、社区 24 快照 / 87 组机制与个人 650E / 28 核实测工程成果。</p>
+        </div>
+        <div class="pr-actions">
+          <a class="btn-primary" href="../dsv41/index.html">进入 DSV4.1 专题 →</a>
+          <a class="btn-ghost" href="../dsv41/architecture.html">架构与请求走读</a>
+        </div>
+      </div>
+
+      <div class="topic-card">
+        <div>
+          <span class="badge badge-green">DSV4.1 · 调优与 Roofline</span>
+          <h3><a href="../dsv41/tuning.html">650E v0.35.0rc 调优与 28 核 0.8× 天花板</a></h3>
+          <p>覆盖 6 阶段调优演进、4 张 300-DPI 架构与性能图、Decode EP64→EP8 算术强度相变审计与交互式性能实验室。</p>
+        </div>
+        <div class="pr-actions">
+          <a class="btn-primary" href="../dsv41/tuning.html">阅读调优实测 →</a>
+          <a class="btn-ghost" href="../dsv41/mechanisms.html#catalog">87 组机制与 9,521 提交</a>
+        </div>
+      </div>
+
+      <div class="topic-card">
+        <div>
+          <span class="badge badge-blue">通用方法论 · 6 图 + 工作台</span>
+          <h3><a href="../methodology/index.html">新模型推理优化方法论与任务生成器</a></h3>
+          <p>沉淀可跨模型复用的瓶颈定位、七类优化归因、保守人日排期与对抗性审查门禁，支持离线导出下一轮实验任务单。</p>
+        </div>
+        <div class="pr-actions">
+          <a class="btn-primary" href="../methodology/index.html">查看 6 张流程图 →</a>
+          <a class="btn-ghost" href="../methodology/planner.html#plan">打开任务生成器</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Knowledge Mapping Matrix -->
   <section id="matrix">
     <div class="section-head">
@@ -531,7 +662,7 @@
 
   <footer>
     <span>vLLM-Ascend 第一性原理学习手册 · PR 实战拆解馆（整合自 zyz111222/pr &amp; hisparse-design-notes）</span>
-    <span><a href="../index.html">← 返回总学习门户</a> · <a href="../wiki/index.html">Inference Wiki</a></span>
+    <span><a href="../index.html">← 返回总学习门户</a> · <a href="../dsv41/index.html">DSV4.1 全景</a> · <a href="../methodology/index.html">优化方法论</a> · <a href="../wiki/index.html">Inference Wiki</a></span>
   </footer>
 </main>
 

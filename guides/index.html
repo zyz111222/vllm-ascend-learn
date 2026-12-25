@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>全景特性指南 · 41 篇上游官方指南索引 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="核心特性与学习导航">
+    <a href="index.html" aria-current="page">41 篇特性指南</a>
+    <a href="../dsv41/index.html">DSV4.1 全景专题</a>
+    <a href="../dsv41/versions.html">DSV4.1 版本对照</a>
+    <a href="../dsv41/architecture.html">架构与源码走读</a>
+    <a href="../dsv41/tuning.html">调优实践与实验室</a>
+    <a href="../dsv41/changes.html">上游提交检索</a>
+    <a href="../methodology/index.html">通用优化方法论</a>
+  </nav>
+  <header>
+    <small>核心特性与性能指南 · 41 篇上游官方 Feature Guide · main b2a5e624</small>
+    <h1>全景特性指南</h1>
+    <p>从 41 篇官方特性指南直达源码、验证问题与主线提交记录</p>
+  </header>
+
+  <p>先选一个问题，再看对应的源码和实验。这里收齐了 <a href="https://github.com/vllm-project/vllm-ascend/tree/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide">main · b2a5e624 的特性指南</a>中除目录外的全部 41 篇 Markdown。每行给出一个验证问题。指南之外的适配、缺陷修复和早期实现也能从<a href="../dsv41/changes.html">全体贡献者的主线记录</a>追到。</p>
+
+  <div class="routes">
+    <a href="../dsv41/index.html">01 · DeepSeek-V4.1 全景<b>架构、版本、机制与调优 →</b></a>
+    <a href="../dsv41/architecture.html#replay">02 · 跟踪一次 128K 请求<b>读数据结构与 Bounded Replay →</b></a>
+    <a href="../dsv41/tuning.html">03 · 调优与 Roofline 实测<b>650E 基准与性能实验室 →</b></a>
+    <a href="../methodology/index.html">04 · 新模型推理优化方法论<b>6 张流程图与任务编排台 →</b></a>
+  </div>
+
+  <h2 id="paths">从症状选阅读顺序</h2>
+  <p><b>首字慢（TTFT）</b>　<a href="../wiki/execution.html">拆排队与执行</a> → <a href="../wiki/kv-pooling.html">区分本地与外部命中</a> → <a href="../wiki/pd-disaggregation.html">核对 P/D 交接</a>。相同前缀分别跑冷、热两次，记录实际重算行数。</p>
+  <p><b>逐字慢（TPOT）</b>　<a href="../wiki/graph-mode.html">图与补齐</a> → <a href="../wiki/ep-communication.html">专家通信</a> → <a href="../wiki/speculation.html">投机接受率</a>。按一次验证真正输出的 token 换算成本。</p>
+  <p><b>长上下文装不下</b>　<a href="../wiki/kv-cache-layouts.html">算页大小</a> → <a href="../wiki/context-parallel.html">找重复副本</a> → <a href="../prs/topics/hisparse-pcp.html">验证稀疏换入与 PCP 对齐</a>。低并发量额外开销，高并发量可服务上限。</p>
+  <p><b>版本范围</b>　下方的参数、默认值和限制对应上述主线快照。点左侧标题读原指南，点右侧按主题查提交。核对旧版时，先切到<a href="../dsv41/versions.html">版本对照器</a>相应标签，再查该版实现。</p>
+  <p><b>从现象查源码</b>　<a href="../dsv41/tuning.html#wins">六个性能细节与一个反例</a>　·　<a href="../dsv41/tuning.html#select">为什么复用调度让 C1 从变慢到提速</a>　·　<a href="../dsv41/tuning.html#align">缓存命中一样，草稿接受率差了近 35 个百分点</a></p>
+  <p><b>带着实测读</b>　<a href="../dsv41/tuning.html#local-ab">同一版的预热、EPLB、MXFP4 与 Engram 对照</a>　·　<a href="../dsv41/tuning.html#chunk">为什么加大 Prefill 分块会出现两种相反的趋势</a></p>
+
+  <div class="controls">
+    <label>筛选指南<input type="search" id="q" placeholder="例如　专家、KV、PCP、HiSparse"></label>
+    <output id="count"></output>
+  </div>
+
+  <section>
+    <h2 id="topic1">服务入口与调度 · 请求排在哪一轮</h2>
+    <p>先画出等待、运行、抢占、恢复四种状态。把 1 条长请求混入 20 条短请求，分别画出短请求 P95 和最长等待时间。只看平均吞吐会漏掉饥饿。　<a href="../modules/scheduling.html">回看基础 →</a></p>
+    <div class="guide" data-guide="short_request_first"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/short_request_first.md">短请求优先</a><span>改变排队次序。追踪长请求等待上界和短队列排序。<small>把输入长度设在阈值两侧，恰好等于阈值时归短队列。通过 <code>short_queue_policy</code> 比较默认 FCFS 和 SJF，再用 <code>long_max_wait_ms</code> 检查长队头能否被提前选中。</small></span><a href="../dsv41/changes.html?q=ShortRequestFirst">查提交 ↗</a></div>
+    <div class="guide" data-guide="batch_job_aware_scheduler"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/batch_job_aware_scheduler.md">批作业调度</a><span>同一批任务以最后一条完成为准，比较作业完成时间与单请求时延。<small>用 <code>#job_name[my_batch_job]#req_001</code> 这样的 request_id 标识同组请求。保留到达顺序，比较加标签前后同组最后一条完成的时刻。</small></span><a href="../dsv41/changes.html?q=batch%20job">查提交 ↗</a></div>
+    <div class="guide" data-guide="Ai_QoS_introduction_en"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/Ai_QoS_introduction_en.md">AI QoS</a><span>算子下发、集合通信与 KV 争抢网络，比较流量分级后的长尾。<small>核对流量类别到虚拟通道 VL 的映射。在严格优先级 SP 下同时记录低优先级流量的等待时间，避免只看到高优先级改善。</small></span><a href="../dsv41/changes.html?q=QoS">查提交 ↗</a></div>
+    <div class="guide" data-guide="structured_output"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/structured_output.md">结构化生成</a><span>每一步限制可选 token。拆开语法准备、掩码生成与采样耗时。<small>给 <code>structured_outputs</code> 指定有必填字段和枚举的 schema。先解析 JSON，再检查缺失字段和枚举越界，两次检查回答的问题不同。</small></span><a href="../dsv41/changes.html?q=structured%20output">查提交 ↗</a></div>
+    <div class="guide" data-guide="lora"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/lora.md">LoRA</a><span>一个基座加载多套增量权重。看混合适配器批次的驻留数和切换开销。<small>带 EP 时分别追踪 eager、PIECEWISE 的 AlltoAllV 和 FULL 的 AllGather 路径。该指南列出的 LoRA 限制包括 Fused MC2 和 EPLB。</small></span><a href="../dsv41/changes.html?q=lora">查提交 ↗</a></div>
+    <div class="guide" data-guide="rl"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/rl.md">强化学习</a><span>把生成、训练、权重更新放进同一时间线，核对生成使用的权重版本。<small>分别检查 <code>enable_training_consistency</code> 和 <code>sleep_mode_extra_cleanup</code>。在更新后核对权重布局是否为 FRACTAL_NZ，再比较同一组输入的输出。</small></span><a href="../dsv41/changes.html?q=RLHF">查提交 ↗</a></div>
+    <details><summary>源码练习 · 短请求优先会让长请求一直等吗</summary>
+    <p>先看立即队列，再看长队列头部等待时间，最后才轮到普通短请求。以阈值 512、最长等待参数 100 ms 为例，512 个输入 token 归短队列。长队头已等 101 ms，且立即队列为空时，长队头先于短队列出队。参数设为 0 会停用这条提升逻辑。</p>
+    <pre><code>def _select_schedulable_queue(self) -&gt; RequestQueue | None:
+    if self._immediate_queue:
+        return self._immediate_queue
+    if self._long_queue:
+        wait_ms = self._long_head_wait_ms()
+        if wait_ms is not None and wait_ms &gt;= self.long_max_wait_ms and self._short_queue:
+            return self._long_queue
+    if self._short_queue:
+        return self._short_queue
+    if self._long_queue:
+        return self._long_queue
+    return None</code></pre>
+    <small><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/vllm_ascend/core/short_request_first_scheduler.py#L198-L232">main · b2a5e624 · vllm_ascend/core/short_request_first_scheduler.py L221–232 · 已裁剪</a></small>
+    <p>这只是选择顺序。立即队列、剩余 token 预算和 KV 槽位都会影响真正开始时间。验证时单独计入队到首次调度的时间，别用 TTFT 代替。短队列内部默认 FCFS，开启 SJF 后才按长度与到达时间排序。</p></details>
+  </section>
+
+  <section>
+    <h2 id="topic2">执行与算子 · 一轮怎么少等一点</h2>
+    <p>先用 eager 路径做正确性对照，再观察图命中、补齐行和空闲间隔。图能减少下发开销，也会让固定批形状带来额外计算。　<a href="../modules/features-graph-stream.html">回看基础 →</a></p>
+    <div class="guide" data-guide="graph_mode"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/graph_mode.md">ACL Graph</a><span>区分首次捕获、重放和形状失配，按真实行数与补齐行数归档。<small><code>FULL_AND_PIECEWISE</code> 下可同时出现分段编译和均匀 decode 整图执行。按批次核查实际重放路径，单看编译日志会误判。</small></span><a href="../dsv41/changes.html?q=graph">查提交 ↗</a></div>
+    <div class="guide" data-guide="cpu_binding"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/cpu_binding.md">CPU 绑核</a><span>核对进程、NUMA 和 NPU 亲和关系，比较 Host 下发间隔的长尾。<small>对照 <code>enable_cpu_binding</code> 和 <code>ASCEND_RT_VISIBLE_DEVICES</code>。改变可见卡顺序后，重新核查各 worker 的实际 CPU 集合及内存所属 NUMA 节点。</small></span><a href="../dsv41/changes.html?q=cpu%20binding">查提交 ↗</a></div>
+    <div class="guide" data-guide="flash_attention"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/flash_attention.md">FlashAttention</a><span>按块算注意力，分清中间矩阵读写节省与 KV 容量变化。<small>先看调用的是哪个接口。指南中 NPU FA3 的限制包括滑窗和 FP8，不能推广到所有 Attention 后端。另查 <code>flash_attn_with_kvcache</code> 的图模式限制。</small></span><a href="../dsv41/changes.html?q=flash%20attention">查提交 ↗</a></div>
+    <div class="guide" data-guide="speculative_decoding"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/speculative_decoding.md">投机解码</a><span>先猜多步，再并行验证。记录每轮实际提交 token 数与额外验证代价。<small>固定 <code>rejection_sample_method</code>，逐档增加 <code>num_speculative_tokens</code>。用整轮耗时除以真正交付的 token 数，找出多猜一步开始得不偿失的位置。</small></span><a href="../dsv41/changes.html?q=speculative">查提交 ↗</a></div>
+    <div class="guide" data-guide="batch_invariance"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/batch_invariance.md">批次不变性</a><span>固定输入和采样，改变同批邻居，定位首个分叉 token 与归约顺序。<small>打开 <code>VLLM_BATCH_INVARIANT</code> 后确认 Triton 或对应 AscendC 实现可用。检查目标算子是否被替换，开关本身不能保证所有计算都逐位一致。</small></span><a href="../dsv41/changes.html?q=batch%20invariance">查提交 ↗</a></div>
+    <div class="guide" data-guide="quantization"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/quantization.md">量化</a><span>沿权重、激活、尺度、累加精度检查实际 kernel，低位权重也有解包成本。<small>将权重、激活和 KV 三列分别填写。用权重文件中的尺度张量、运行时缓存 dtype 和实际算子名互相核验，避免从 W8A8 推断 KV 也是 8 位。</small></span><a href="../dsv41/changes.html?q=quant">查提交 ↗</a></div>
+    <details><summary>源码练习 · 批次变化，为什么相同输入还会有数值差异</summary>
+    <p>浮点数相加的顺序会影响舍入。这里专门替换一部分求和操作。以形状 [8,4096] 的 BF16 NPU 张量为例，在这个包装函数中，未指定 dtype、沿最后一维求和时才会命中专用内核。换成 dim=0 或显式指定 dtype 就会回到普通求和。</p>
+    <pre><code>if dtype is None and x.device.type == &quot;npu&quot; and (dim == -1 or dim == x.dim() - 1) and x.dtype in _SUPPORTED_DTYPES:
+    return torch.ops.batch_invariant_ops.npu_reduce_sum_batch_invariant(x, dim, keepdim)
+if dtype is None:
+    return torch_sum(x, dim, keepdim)
+return torch_sum(x, dim, keepdim, dtype=dtype)</code></pre>
+    <small><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/vllm_ascend/batch_invariant.py#L91-L125">main · b2a5e624 · vllm_ascend/batch_invariant.py L121–125 · 已裁剪</a></small>
+    <p>固定同一条输入，分别单独运行和与长请求拼批，比较第一处不一致的中间张量，再对照该处的轴、类型和算子轨迹。最终输出碰巧一样并不能证明中间结果逐位相同。</p></details>
+  </section>
+
+  <section>
+    <h2 id="topic3">并行与专家 · 数据分到哪张卡</h2>
+    <p>先写出每张卡拥有的 token、权重和 KV，再标出要交换的张量。用最慢 rank 的时间解释同步等待。　<a href="../modules/features-parallel-quant.html">回看基础 →</a></p>
+    <div class="guide" data-guide="context_parallel"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/context_parallel.md">上下文并行</a><span>长序列分片。按全局位置核对 PCP 预填充与 DCP 缓存所有权。<small>改 <code>--prefill-context-parallel-size</code> 后用一条不能整除的输入，逐 rank 列出真实位置和补齐位置。解码阶段另查 DCP，防止把填充当作有效历史。</small></span><a href="../dsv41/changes.html?q=PCP">查提交 ↗</a></div>
+    <div class="guide" data-guide="sequence_parallelism"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/sequence_parallelism.md">序列并行</a><span>看层间激活在哪些边界分片和聚合，别把激活分片当成 KV 分片。<small>分开查看 <code>enable_flashcomm</code> 和 <code>fuse_gemm_comms</code>，在时间线上找 ReduceScatter 前后的张量形状和后续聚合点。</small></span><a href="../dsv41/changes.html?q=sequence%20parallel">查提交 ↗</a></div>
+    <div class="guide" data-guide="Fine_grained_TP"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/Fine_grained_TP.md">细粒度 TP</a><span>逐模块查看切分度，算清减少乘法后增加了几次集合通信。<small>对照 embedding、LM head 的固定容量补齐与 o_proj、MLP 的当前步行数。用小批 decode 统计有效行占比，解释为何各模块最优 TP 度不同。</small></span><a href="../dsv41/changes.html?q=fine%20grained%20TP">查提交 ↗</a></div>
+    <div class="guide" data-guide="pipeline_parallel"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/pipeline_parallel.md">流水并行</a><span>按层分段。画出微批在各段的空档，找出最慢的流水段。<small>逐档改 <code>--pipeline-parallel-size</code>。固定总请求数，分别记每段计算、段间传输和等上游的时间，再决定层如何分配。</small></span><a href="../dsv41/changes.html?q=pipeline%20parallel">查提交 ↗</a></div>
+    <div class="guide" data-guide="large_scale_ep"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/large_scale_ep.md">大规模 EP</a><span>把路由、分发、专家计算、合并分开计时，观察跨节点流量。<small>记录 <code>HCCL_BUFFSIZE</code> 与 <code>HCCL_IF_IP</code> 所选网络接口。用每个 rank 的收发量对照专家分布，区分路由不均和链路等待。</small></span><a href="../dsv41/changes.html?q=MoE">查提交 ↗</a></div>
+    <div class="guide" data-guide="expert_parallelism_load_balancer"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/expert_parallelism_load_balancer.md">专家负载均衡</a><span>统计热点专家和冗余副本，比较重排收益与额外显存。<small>按硬件区分策略。指南要求 A2 的 <code>num_redundant_experts</code> 为 0，A3 支持冗余专家。先量无副本重排，再单独量副本的增量。</small></span><a href="../dsv41/changes.html?q=EPLB">查提交 ↗</a></div>
+    <div class="guide" data-guide="dyntra_lb"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/dyntra_lb.md">动态负载均衡</a><span>用 KV 块数估算各 DP 负载，在原 rank 暂停或恢复请求，KV 留在原处。<small>默认 <code>start_step</code> 为 250，首份完整快照产生的计划从下一步执行。对齐相邻两步的暂停列表与 <code>bubble_threshold</code>，避免时间错位。</small></span><a href="../dsv41/changes.html?q=dyntra">查提交 ↗</a></div>
+    <div class="guide" data-guide="moe_expert_offload"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/moe_expert_offload.md">专家卸载</a><span>权重按需搬运。测冷专家命中率、回填字节和计算重叠时间。<small>调整 <code>expert_offload_config.num_device_experts</code> 时，把补齐后的 token 数乘 top_k 作为路由槽位数，另记去重后的专家数和捕图内存。</small></span><a href="../dsv41/changes.html?q=expert%20offload">查提交 ↗</a></div>
+    <details><summary>源码练习 · 专家权重搬到主机，该按多少字节分配</summary>
+    <p>设备内部布局可以带补齐，逻辑形状乘以元素大小会漏算这部分空间。实现先拒绝带存储偏移的张量，再按原生存储大小计费，并逐个专家检查大小是否一致。尺度也有自己的存储。</p>
+    <pre><code>expert_bytes = int(torch_npu.get_storage_size(tensor)) * tensor.element_size()
+if not 0 &lt; expert_bytes &lt;= tensor.untyped_storage().nbytes():
+    raise ValueError(f&quot;invalid native storage size for {name} of expert {expert_id}: {expert_bytes}&quot;)
+if expert_id &gt; 0 and expert_bytes != prepared[name].expert_bytes:
+    raise ValueError(f&quot;inconsistent native expert storage size for {name} of expert {expert_id}&quot;)</code></pre>
+    <small><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/vllm_ascend/distributed/expert_transfer/expert_offload_manager.py#L99-L123">main · b2a5e624 · vllm_ascend/distributed/expert_transfer/expert_offload_manager.py L108–112 · 已裁剪</a></small>
+    <p>源码注释以 288 个专家为例。主机锁页分配向上取整时，整批申请可能预留 512 份，按 32 个一块申请只要 9 块。复测把主机实际保留量、设备常驻专家数、未命中时的换入等待分别列出。</p></details>
+  </section>
+
+  <section>
+    <h2 id="topic4">KV 容量与复用 · 历史放在哪里</h2>
+    <p>为每页标出逻辑前缀、物理块、生命周期。分别构造全冷、同前缀、超过热缓存三类输入，分开记录命中、搬运、重算。　<a href="../modules/operators-attention.html">回看基础 →</a></p>
+    <div class="guide" data-guide="hisparse"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/hisparse.md">HiSparse</a><span>只让热点 KV 驻留设备，比较稀疏选择命中与换入量。<small>先排除与 <code>sparse_kv_offload_config.enabled</code> 同开。固定并发比较 TPOT，再单独提高并发找最大可运行批次，把速度收益与容量收益分开。</small></span><a href="../dsv41/changes.html?q=hisparse">查提交 ↗</a></div>
+    <div class="guide" data-guide="kv_cache_cpu_offload"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/kv_cache_cpu_offload.md">CPU 卸载 KV</a><span>算出释放的 HBM 和额外主机传输，找出容量拐点。<small><code>blocks_per_chunk</code> 的单位是 NPU 块。先乘块内 token 数，再折算传输字节。核对使用的是 CPUOffloadingSpec 还是 TieringOffloadingSpec。</small></span><a href="../dsv41/changes.html?q=kv%20cache%20cpu%20offload">查提交 ↗</a></div>
+    <div class="guide" data-guide="encoder_cache_offload"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/encoder_cache_offload.md">编码器缓存卸载</a><span>区分多模态编码器输出与解码 KV，验证复用时跳过了哪段计算。<small>核对 <code>--ec-transfer-config</code> 中的 <code>ec_cpu_bytes</code>。保持图片相同、改变文本，分别统计编码器执行次数和解码前缀命中数。</small></span><a href="../dsv41/changes.html?q=encoder%20cache%20offload">查提交 ↗</a></div>
+    <div class="guide" data-guide="preempt_offload_connector"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/preempt_offload_connector.md">抢占卸载</a><span>请求被换出后，比较恢复搬运与重新计算的耗时。<small><code>cpu_bytes_to_use_per_rank</code> 优先于 <code>cpu_bytes_to_use</code>。制造一次 decode 抢占，核对恢复前后重算的 token 数和每个 rank 的主机占用。</small></span><a href="../dsv41/changes.html?q=preempt">查提交 ↗</a></div>
+    <div class="guide" data-guide="layerwise_and_sparse_kv_cache_offloading"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/layerwise_and_sparse_kv_cache_offloading.md">逐层与稀疏卸载</a><span>把第 n 层计算和下一层预取画在一起，检查等待暴露在哪一层。<small>指南中的 SFA 稀疏路径检查 index_topk、无 compress_ratios 和 BF16 主 KV。<code>topk_buffer_size</code> 为 -1 时按 (1 + 投机步数) × 2048 计算。</small></span><a href="../dsv41/changes.html?q=KV%20offload">查提交 ↗</a></div>
+    <div class="guide" data-guide="kv_cache_pool_ascend_store"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/kv_cache_pool_ascend_store.md">AscendStore</a><span>沿查找、取回、发布走一遍，校对块组、前缀键和过期策略。<small>用 <code>cache_salt</code> 隔离相同前缀，检查 <code>save_decode_cache</code> 对续轮命中的影响。再对照 <code>kv_load_failure_policy</code> 追踪加载失败后的处理。</small></span><a href="../dsv41/changes.html?q=AscendStore">查提交 ↗</a></div>
+    <div class="guide" data-guide="lmcache_deployment"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/lmcache_deployment.md">LMCache</a><span>验证本地未命中后是否命中外部缓存，并记录实际加载字节。<small>隔离远端收益时先关闭本地前缀复用。固定 <code>--chunk-size</code> 测跨实例复用，再改变 <code>--eviction-policy</code>，统计热前缀被逐出的次数。</small></span><a href="../dsv41/changes.html?q=lmcache">查提交 ↗</a></div>
+    <div class="guide" data-guide="ucm_deployment"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/ucm_deployment.md">UCM</a><span>核对缓存管理层与推理进程的接口，比较冷启动与跨请求重用。<small>从 <code>store_pipeline</code> 追到 <code>storage_backends</code>。固定 <code>cache_buffer_capacity_gb</code>，用 <code>enable_event_sync</code> 对照写入完成与下一请求可读的时间。</small></span><a href="../dsv41/changes.html?q=UCM">查提交 ↗</a></div>
+    <div class="guide" data-guide="kvpp"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/kvpp.md">KVPP</a><span>非混合 MLA/SFA 按层分散 TP 间重复的历史 KV，算力分工不变。<small>开启 <code>enable_kvpp</code> 后追踪层所属 rank 的广播和完成事件。把预取提前量与真正使用前的等待配对，检查是否掩盖了传输耗时。</small></span><a href="../dsv41/changes.html?q=kvpp">查提交 ↗</a></div>
+    <details><summary>源码练习 · KVPP 已经异步广播，为什么还要等待</summary>
+    <p>拥有该层缓存的 rank 在传输流上等缓存就绪，发起广播，再记录完成事件。接收端要等数据完整，发送端也得等最后一次读取完成，否则下一轮 Attention 会提前覆盖源缓存。</p>
+    <pre><code>def prefetch(self, layer_name: str, cache_ready: Any, transfer_stream: Any) -&gt; None:
+    with torch.npu.stream(transfer_stream):
+        transfer_stream.wait_event(cache_ready)
+        work = dist.broadcast(
+            self._layer_buffers[layer_name],
+            src=self._owner_global_ranks[layer_name],
+            group=self._device_group,
+            async_op=True,
+        )
+        work.wait()
+        done = torch.npu.Event()
+        done.record(transfer_stream)
+    # A Future must cover device completion, including the owner&#x27;s source
+    # reads, before attention can overwrite the persistent cache.
+    done.synchronize()</code></pre>
+    <small><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/vllm_ascend/distributed/kvpp.py#L22-L36">main · b2a5e624 · vllm_ascend/distributed/kvpp.py L22–36 · 已裁剪</a></small>
+    <p>末尾还有 done.synchronize()，保证预取任务返回时设备已完成。能否提速取决于发起预取到真正用到该层 KV 之间有多少独立计算。用时间线量出消费者等了多久，不能只数异步 API。</p></details>
+  </section>
+
+  <section>
+    <h2 id="topic5">分离部署与传输 · 请求跨机怎样接力</h2>
+    <p>把发送端可读、网络传完、接收端可用分成三个时间点。发送完成后仍可能有布局转换或等待，按请求 ID 对齐两侧。　<a href="../modules/scheduling.html">回看基础 →</a></p>
+    <div class="guide" data-guide="epd_disaggregation"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/epd_disaggregation.md">E/P/D 分离</a><span>把多模态编码、提示词预填充、逐词生成拆开，观察三个队列谁先积压。<small>跟踪仅含元数据的请求如何在消费端预留嵌入空间，再检查 <code>ec_port</code> 对应的传输。把预留等待和实际数据搬运分开计时。</small></span><a href="../dsv41/changes.html?q=EPD">查提交 ↗</a></div>
+    <div class="guide" data-guide="decoder_append_prefill"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/decoder_append_prefill.md">解码端追加预填充</a><span>多轮对话续轮路由回解码端，核对本地复用长度与新增行数。<small>保持 <code>X-Session-ID</code> 稳定并发送完整历史。对比 TTL 内外的 Decoder 和 DP rank，检查 <code>require_decoder_cache_hit</code> 对未命中时路由的影响。</small></span><a href="../dsv41/changes.html?q=decoder%20append%20prefill">查提交 ↗</a></div>
+    <div class="guide" data-guide="mooncake_hybrid_attention"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/mooncake_hybrid_attention.md">混合注意力传输</a><span>不同层的页形状和保留区间不同，检查两端块组映射。<small>按 <code>mamba_cache_mode</code> 分别记录状态缓存和 Attention 页的有效位置。模拟一组缺页，对照 <code>kv_load_failure_policy</code> 查看恢复行为。</small></span><a href="../dsv41/changes.html?q=mooncake%20hybrid">查提交 ↗</a></div>
+    <div class="guide" data-guide="mooncake_layerwise_adaptation_and_optimization"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/mooncake_layerwise_adaptation_and_optimization.md">逐层传输</a><span>上层算完即开始传输，测最后一层之后还剩多少未遮住的通信。<small>固定 <code>load_async</code> 后逐步增加 <code>layerwise_prefetch_layers</code>，同时量首个等待层和缓冲峰值。提前过多会延长数据驻留时间。</small></span><a href="../dsv41/changes.html?q=mooncake%20layerwise">查提交 ↗</a></div>
+    <div class="guide" data-guide="mooncake_sfa_v2"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/mooncake_sfa_v2.md">稀疏注意力传输</a><span>分别追踪索引页和数据页，两者必须指向同一逻辑位置。<small>核对 index_topk、无 compress_ratios 及 <code>use_fused_overlap=false</code> 等条件。按指南排除 DSpark 和 PreemptOffloadConnector，再验证页映射。</small></span><a href="../dsv41/changes.html?q=mooncake%20sfa">查提交 ↗</a></div>
+    <details><summary>源码练习 · Mooncake 拉取迟到时，旧页还能续期吗</summary>
+    <p>发送侧按请求维护延迟释放和已续租两张表，在锁内读取单调时钟。假设到期为 10 秒，延长量为 3 秒。第 8 秒收到心跳，把截止改成 11 秒。另一个未续过的请求恰好第 10 秒才收到心跳，会进入过期处理。</p>
+    <pre><code>if now &gt;= expiry:
+    self._mark_finished_locked(request_id)
+    expired.append((request_id, now - expiry))
+elif now + self.lease_extension &gt; expiry:
+    self.delayed_free_requests.pop(request_id, None)
+    self.renewed_requests[request_id] = now + self.lease_extension</code></pre>
+    <small><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/pull_scheduler.py#L98-L119">main · b2a5e624 · vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/pull_scheduler.py L110–115 · 已裁剪</a></small>
+    <p>缩短持有时间能更早回收页，过短则给排队中的 D 留不够时间。一起看 extended、expired、unknown 计数和拉取完成时间。未知请求与已到期请求走不同分支，二者不能相加当丢包率。</p></details>
+  </section>
+
+  <section>
+    <h2 id="topic6">权重与生命周期 · 模型如何装下并持续服务</h2>
+    <p>分开核算静态权重、动态 KV、工作区和图内存。记录加载峰值、首请求、稳定态和恢复后的值，避免只量进程启动完成的一刻。　<a href="../modules/features-parallel-quant.html">回看基础 →</a></p>
+    <div class="guide" data-guide="shared_engram"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/shared_engram.md">共享 Engram</a><span>多进程共用嵌入表，核对物理副本数和查表延迟。<small>在 <code>standalone_pool</code> 模式下，先确认所有者发出 <code>POOL_READY</code> 再启动使用者。区分每个进程的映射量与实际物理占用。</small></span><a href="../dsv41/changes.html?q=shared%20engram">查提交 ↗</a></div>
+    <div class="guide" data-guide="shared_engram_rdma"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/shared_engram_rdma.md">远端 Engram</a><span>区分本地命中、跨机读取和等待，观察热点行是否集中在少数节点。<small>按 <code>--fabric</code> 与 <code>--local-comm-res</code> 核对 HIXL 资源。分别构造集中命中和均匀命中，比较远程查表在关键路径上暴露的等待。</small></span><a href="../dsv41/changes.html?q=engram%20rdma">查提交 ↗</a></div>
+    <div class="guide" data-guide="qwen_shared_ple"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/qwen_shared_ple.md">共享 PLE</a><span>按层核对嵌入表的归属与读者，分清模型专属结构与通用共享机制。<small>核对 MRv2 与正数 <code>--shutdown-timeout</code> 的要求。重启后比对 <code>POOL_READY</code> 对应的代次，避免将旧池就绪当成新池就绪。</small></span><a href="../dsv41/changes.html?q=qwen%20shared%20ple">查提交 ↗</a></div>
+    <div class="guide" data-guide="netloader"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/netloader.md">网络加载权重</a><span>对照磁盘读取与网络分发，记录最晚完成的 rank。<small>先对齐两端模型和权重分片，再按 rank 对照 HCCL send 与 recv。记录最后一片到达和模型进入可服务状态的时间差。</small></span><a href="../dsv41/changes.html?q=netloader">查提交 ↗</a></div>
+    <div class="guide" data-guide="rfork"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/rfork.md">RFork</a><span>比较模型状态复用前后的启动阶段，核对恢复后的权重与首轮输出。<small>使用 <code>--load-format rfork</code> 时分开统计 transfer、local、fallback 和 shared_target。草稿模型复用目标权重时，确认共享部分没有被重复计为传输量。</small></span><a href="../dsv41/changes.html?q=rfork">查提交 ↗</a></div>
+    <div class="guide" data-guide="sleep_mode"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/sleep_mode.md">睡眠与唤醒</a><span>检查休眠前后显存、权重恢复和 KV 有效期，先测首轮再测稳态。<small>一级备份权重并丢弃 KV。二级区分纯参数分配和混合分配，前者丢弃，后者备份。唤醒后先核对权重来源，再做首轮验证。</small></span><a href="../dsv41/changes.html?q=sleep%20mode">查提交 ↗</a></div>
+    <div class="guide" data-guide="runtime_guard"><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/docs/source/user_guide/feature_guide/runtime_guard.md">运行保护</a><span>检查重复 token、非有限 logits 和接受率漂移，关联请求与异常报告。<small>分别统计 <code>logits_finite</code>、<code>token_repeat</code>、<code>spec_acceptance</code> 的有效检测步数与报警数。没有草稿的步会跳过接受率检测。</small></span><a href="../dsv41/changes.html?q=runtime%20guard">查提交 ↗</a></div>
+    <details><summary>源码练习 · 接受率监控没有报警，就说明投机正常吗</summary>
+    <p>检测器先查当前配置、PP 所在阶段和投机配置，取得请求列表后还要有接受结果和草稿。比如某步草稿数为 0，会直接返回空列表。它与真正提交草稿、接受数为 0 的含义不同。</p>
+    <pre><code>num_draft_tokens = getattr(input_batch, &quot;num_draft_tokens&quot;, None)
+if accepted_token_nums is None or num_draft_tokens == 0:
+    return []</code></pre>
+    <small><a href="https://github.com/vllm-project/vllm-ascend/blob/b2a5e624f3070581fc090a298b39c17ec0688d39/vllm_ascend/observability/runtime_guard/detector/spec_acceptance.py#L235-L260">main · b2a5e624 · vllm_ascend/observability/runtime_guard/detector/spec_acceptance.py L258–260 · 已裁剪</a></small>
+    <p>先统计有效检测步数，再按请求看接受长度。把无草稿步混入拒绝统计会低估接受率，只展示告警数又会漏掉检测器根本没运行的情况。</p></details>
+  </section>
+</main>
+<script src="../data/versions.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="guides/index.html"></script>
+</body>
+</html>

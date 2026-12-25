@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>症状分诊与优化任务生成器 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="通用优化方法论导航">
+    <a href="index.html">方法论全景（6 张图）</a>
+    <a href="planner.html" aria-current="page">症状分诊与任务生成器</a>
+    <a href="../dsv41/mechanisms.html">DSV4.1 87 组机制手册</a>
+    <a href="../dsv41/tuning.html">DSV4.1 调优与 Roofline 实测</a>
+  </nav>
+
+  <header>
+    <small>通用优化方法论 · 交互工作台 · 离线可导出 Markdown 清单</small>
+    <h1>症状分诊与优化任务生成器</h1>
+    <p>从服务症状反推排查顺序，录入同基线对照证据演算人日优先级，一键导出下一轮团队任务单</p>
+  </header>
+
+  <div class="cross-banner">
+    <span><b>配套知识入口：</b> 首次阅读建议先看 6 张流程图全景，或在编排时跳转检索 87 组上游机制与真实反例。</span>
+    <div class="cross-links">
+      <a class="pill-link" href="index.html">查看 6 张方法论流程图 →</a>
+      <a class="pill-link" href="../dsv41/mechanisms.html#catalog">查 87 组机制与 9,521 提交台账 →</a>
+    </div>
+  </div>
+
+  <div class="controls">
+    <a href="#method">时间账与七类轴</a> ·
+    <a href="#dispatch">四步倒推表</a> ·
+    <a href="#round">跨组评审示例</a> ·
+    <a href="#plan">交互分诊与排期工作台</a>
+  </div>
+
+  <aside>先问慢在哪个阶段。P 端处理提示词，D 端逐步生成。首字时间 TTFT 包含排队、预填充、交接和首个输出。TPOT 衡量后续每个输出 token 的平均用时，输出只有 1 个 token 时不计算。吞吐增加时，仍要看多少请求同时满足两项时延承诺。</aside>
+
+  <h2 id="method">先找决定结果的那段时间</h2>
+  <p>把一次优化写成一句可以被推翻的话。<b>在什么负载下，哪一段多做了什么，去掉它以后哪个业务指标会变，哪项代价不能增加？</b> 例如“并发 16 的热长文中，P 端保留草稿资源挤出了常用前缀。释放后，逐出数和重算行应同时下降，D 端精度与逐字延迟保持在约定内”。这句话同时确定了分工、观测点和停止条件。</p>
+
+  <div class="routes">
+    <a href="#dispatch"><b>第一次接模型</b>按四步表找瓶颈，决定先拆哪段时间。</a>
+    <a href="#plan"><b>已有 trace 或 A/B</b>带上目标差距和成本，决定先投哪项。</a>
+    <a href="../dsv41/mechanisms.html#cases"><b>复盘 DSV4.1 案例</b>用 3 个 128K 实例与反例校验判断。</a>
+  </div>
+
+  <h3 id="dispatch">从服务目标倒推工作顺序</h3>
+  <div class="gridtable">
+    <table class="decide">
+      <thead><tr><th>先回答</th><th>最小区分实验</th><th>决定下一步</th></tr></thead>
+      <tbody>
+        <tr><td>能稳定复现吗</td><td>先冻结版本、质量、拓扑和流量。无采集交错复跑旧基线，核对默认值、实际分派和回退。</td><td>错误、硬性 OOM、结果漂移先修。噪声已覆盖目标增幅时，先找干扰源。</td></tr>
+        <tr><td>请求慢，还是队伍长</td><td>同一输入输出分布，比较低载与目标到达率。分别记录队列和服务时间，保留失败与未完成请求。</td><td>只在高载排队先看准入、混批和 P/D 配比；低载也慢则进入请求内部。</td></tr>
+        <tr><td>哪一段挡住了输出</td><td>首字拆成排队、P、交接、首采样。生成阶段取相同有效批，对齐最慢卡、主机提交和消费者。冷热、长短分桶。</td><td>等待上游数据，回溯生产者；在等慢卡，先看各卡到达差；连续忙算，才拆有效工作量与单次成本。</td></tr>
+        <tr><td>能少做还是只能加速</td><td>先追最后读者，再算行数、副本、字节与发射次数。对保留下来的有效形状，算局部提速能填多少差距。</td><td>先做低成本关断或参数对照。已证明有效形状稳定、算子占主导时可直接调核，无需把其他六类都跑一遍。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <aside><b>时间账只算一次。</b>假设一轮 20 ms，有 6 ms 通信，其中 5 ms 已被计算覆盖。只把通信变快且不改变依赖，最多直接省 1 ms。若目标是 16 ms，就先寻找另外 3 ms。对独占的 8 ms 算子，提速两倍最多省 4 ms。两者都只是上限。不能把各阶段 P99 相加，也不能把平均步长直接兑换成尾延迟或吞吐。</aside>
+
+  <h3>七类优化按改变的量划分（点开即跳对应机制组）</h3>
+  <p>按<b>最先预期发生变化的可观测量</b>归类；点开查看取证信号、首个对照实验与换向红线，点击按钮直接跳往 <a href="../dsv41/mechanisms.html#catalog">DSV4.1 87 组机制手册</a> 筛选对应案例。</p>
+  <div id="axes"></div>
+
+  <h3>怎么分工，谁需要等谁</h3>
+  <div class="gridtable">
+    <table class="decide">
+      <thead><tr><th>阶段</th><th>并行推进</th><th>交接条件</th></tr></thead>
+      <tbody>
+        <tr><td>第一轮 · 找原因</td><td>服务组回放到达曲线，模型组画数据依赖与生命周期，运行时组对齐最慢卡时间线。共用同一批请求 ID。</td><td>性能负责人用一条异常请求和一条正常请求解释差值。没有对应事件就先补观测。</td></tr>
+        <tr><td>第二轮 · 证伪</td><td>一个方向占用基准卡做最小实验，其余组离线核对路径和准备负例。短期配置对照可以与长期算子设计并进。</td><td>只等选中项的直接依赖。改切块再定 tile，改页布局再定传输，改专家放置再测通信。会改输入的数据先冻结。</td></tr>
+        <tr><td>第三轮 · 重排</td><td>质量组跑边界与回滚；性能组复测分桶和达标吞吐。相互影响的两项跑四组对照。</td><td>兑现收益后换基线、重采热点、清空旧估值。未达标则按剩余差距重排，已达标就停止追加改动。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="round">排一次真实的技术评审 · 热前缀首字慢</h3>
+  <p>假定新任务与 <a data-pr="22892">#22892</a> 一样采用 A3、1P1D、W4A8 和 DSpark。会上同时提出三件事：释放 P 端资源、把页描述搬到设备生成、优化 D 端稀疏索引。要定先后，先回答一个问题：<b>目标请求究竟在等谁？</b>（对应流程图见 <a href="index.html#case">方法论全景图 04</a>）</p>
+  <div class="gridtable">
+    <table class="decide">
+      <thead><tr><th>谁拿第一轮资源</th><th>同时交付什么证据</th><th>什么结果会推翻当前排期</th></tr></thead>
+      <tbody>
+        <tr><td>服务组先拿卡</td><td>目标并发与低载各复放同一轨迹。每条慢请求对齐排队、P 命中和重放、交接、D 首次执行。先固定前缀数，再扫复用距离。</td><td>低载正常且高载只涨排队，改排服务组的切块和准入对照。P 时间不变、交接变慢，调传输组查首读等待。</td></tr>
+        <tr><td>缓存组并行算容量</td><td>20 种前缀的名义工作集跨越新旧容量。查启动参数、P 端资源与预热记录，按请求关联逐出、重算与 TTFT。若成立，首个改动只切 P 端开关。</td><td>原版本已省掉该副本，直接退出。命中没有变化但 TTFT 降低，则重查草稿计算或排队，不把收益记为缓存复用。</td></tr>
+        <tr><td>运行时组离线查取回</td><td>当 P 稳定命中，用相同 token 数比较页描述构造、H2D 与消费者等待。<a data-pr="25405">#25405</a> 的 268 → 0 来自 950DT 组合改动，只借它的观测方法。</td><td>A3 未走这条路径就撤销对应开发。实际存在小拷贝且阻塞首读时，先做一次批量搬运对照，再决定要不要写设备内核。</td></tr>
+        <tr><td>算子组暂不占卡</td><td><a data-pr="24482">#24482</a> 显示 D 端索引可加速。先确认慢请求的首个输出是否等这个核，D 端是否形成反压。</td><td>既不挡首字，也未形成反压，就转入 TPOT 备选。若 D 队列是根因，D 端实验提升到首位，同时监控首字回退。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="plan">编排下一轮实验（交互式工作台）</h2>
+  <p>先选症状看排查顺序，再用同一基线的证据分配研发时间。勾选结构只增加专项检查，不自动立项。表内数据仅在本页内存中，切换问题前请先导出 Markdown。</p>
+
+  <div class="demo" id="config">
+    <div class="controls">
+      <label>项目名<input id="model" type="search" maxlength="80" placeholder="新模型或版本"></label>
+      <label>首要问题<select id="symptom"></select></label>
+      <label>验收约定<input id="goal" type="search" maxlength="200" placeholder="质量、P99、失败率、预算和回退条件"></label>
+    </div>
+    <div class="controls" id="flags"></div>
+    <div id="triage"></div>
+  </div>
+
+  <h3>有证据以后，哪个先拿到实验资源？</h3>
+  <p><b>先保可用，再选能达标的最短路径。</b>未通过硬约束先修复。仅有热点的项先补对照。已在基线、局部快但端到端无收益、精度或尾延迟越线的项退出本轮。剩下的只比较同一负载、同一主指标、同一资源预算下的独立实验。</p>
+  <details>
+    <summary>排序规则与演算 · 为什么先做看起来每天收益更小的项？</summary>
+    <p>以下为教学假设。TPOT 从 20 降到 16 ms，差 4 ms，剩 3 人日。设备构表可省 1.6 ms、需 0.5 人日，融合可省 4.2 ms、需 3 人日。先做构表会挤掉唯一一个能独立达标的方案。因此先试融合。若融合导致质量越线就淘汰；构表转为首选，完成后按实测重排，不能直接承诺两项相加。</p>
+    <p>没有同基线结果时，先用开关、现成后端、缩小形状或一次关断做低成本对照。选“先取证”，填现场线索与对照人日，改善量留空。工具先按上述症状的取证顺序排，同方向选成本最低的。拿到可重复的整网差值，再填保守改善量和后续落地成本，改选“同基线复验且约束通过”。</p>
+    <p>能单项补齐差距的，先选总投入最小的。没有单项能补齐时，按保守改善量 ÷ 剩余人日成本降序选一次实验，同值先选成本小的。成本要含直接依赖、开发、验证与回滚。仅排下一轮，不假定多个改动独立。</p>
+  </details>
+
+  <div class="demo" id="ranking">
+    <div class="controls">
+      <label>准入<select id="ready"><option>尚未复现</option><option>正确性或稳定性阻塞</option><option>硬性 OOM</option><option>基线与约束已核对</option></select></label>
+      <label>主指标<select id="metric"></select></label>
+    </div>
+    <div class="controls">
+      <label>基线<input id="currentKpi" type="number" min="0" step="any"></label>
+      <label>目标<input id="targetKpi" type="number" min="0" step="any"></label>
+      <label>可用人日<input id="budget" type="number" min="0" step="any"></label>
+    </div>
+    <small>先取证填对照成本，落地填剩余成本。正数表示改善，负数表示恶化。项目、验收约定、结构、指标或基线变化时重置估值。</small>
+    <div id="candidates"></div>
+    <div class="controls">
+      <button id="add">＋ 候选改动</button>
+      <button id="example">单独试算教学例</button>
+      <button id="clearRank">清空本轮估值</button>
+    </div>
+    <output id="notice"></output>
+    <div id="decision" aria-live="polite"></div>
+  </div>
+
+  <div class="controls">
+    <button id="download">下载 Markdown 任务单</button>　
+    <output id="progress" aria-live="polite"></output>
+  </div>
+  <div id="tasks"></div>
+</main>
+<script src="../data/mechanisms.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/dsv41-playbook.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="methodology/planner.html"></script>
+</body>
+</html>

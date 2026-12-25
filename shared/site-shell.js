@@ -1,6 +1,6 @@
 /* ==========================================================================
    vLLM-Ascend Learning Site · Unified Directory & 3-Column Shell Engine
-   Single Source of Truth for all 30 pages · Pure IIFE · 100% file:// Ready
+   Single Source of Truth for all pages · Pure IIFE · 100% file:// Ready
    ========================================================================== */
 (function () {
   "use strict";
@@ -159,6 +159,15 @@
           kind: "wiki",
           kindLabel: "百科",
           tags: "量化 W8A8 W4A8 MXFP INT8 FP8 位宽 尺度 量化推理"
+        },
+        {
+          code: "2.9",
+          title: "41 篇上游特性指南",
+          fullTitle: "全景特性地图 · 上游 41 篇官方特性指南导航",
+          path: "guides/index.html",
+          kind: "topic",
+          kindLabel: "指南",
+          tags: "特性指南 41 异构 部署 分布式 模型 加载 量化 并行 负载均衡 HiSparse 共享缓存 结构化输出"
         }
       ]
     },
@@ -224,18 +233,104 @@
       ]
     },
     {
-      id: "prs",
-      title: "四、个人实战 PR 馆",
-      shortTitle: "实战 PR 馆",
+      id: "dsv41",
+      title: "四、DeepSeek-V4.1 全景专题",
+      shortTitle: "DSV4.1 全景",
       items: [
         {
           code: "4.0",
-          title: "PR 与架构专题总览",
-          fullTitle: "实战 PR 与架构专题总览",
+          title: "DSV4.1 专题全景",
+          fullTitle: "DeepSeek-V4.1 全景专题 · 架构、社区演进与个人工程实战",
+          path: "dsv41/index.html",
+          kind: "hub",
+          kindLabel: "全景",
+          tags: "DSV41 DeepSeek V4.1 748B 552B Engram CSA2 CED 全景 650E 950DT"
+        },
+        {
+          code: "4.1",
+          title: "架构原理与源码精读",
+          fullTitle: "DeepSeek-V4.1 架构原理、Ascend 实现与 128K 请求走读",
+          path: "dsv41/architecture.html",
+          kind: "topic",
+          kindLabel: "架构",
+          tags: "DSV41 CED CSA2 SWA Bounded Replay Indexer Engram DSpark mHC ViT 128K 源码"
+        },
+        {
+          code: "4.2",
+          title: "版本对照 (24 快照)",
+          fullTitle: "DSV4.1 版本对照 · 24 个固定快照对比与 v0.27→v0.35 演进",
+          path: "dsv41/versions.html",
+          kind: "topic",
+          kindLabel: "版本",
+          tags: "DSV41 版本 0.27 0.29 0.30 0.31 0.32 0.33 0.34 0.35 快照 对比 diff"
+        },
+        {
+          code: "4.3",
+          title: "87 组机制与审计台账",
+          fullTitle: "DSV4.1 87 组机制手册与 9,521 提交 / 334 提案审计台账",
+          path: "dsv41/mechanisms.html",
+          kind: "topic",
+          kindLabel: "台账",
+          tags: "DSV41 87 机制 9521 提交 334 提案 审计 回移 撤回 反例 C1 C2"
+        },
+        {
+          code: "4.4",
+          title: "上游提交检索 (8,436)",
+          fullTitle: "上游 main 8,436 条提交检索与 HiSparse 演进追踪",
+          path: "dsv41/changes.html",
+          kind: "topic",
+          kindLabel: "检索",
+          tags: "上游 main PR 8436 提交 搜索 贡献者 HiSparse 演进"
+        },
+        {
+          code: "4.5",
+          title: "调优实战与 Roofline",
+          fullTitle: "DSV4.1 六阶段调优、Atlas 650E 实践、28 核 Roofline 与性能实验室",
+          path: "dsv41/tuning.html",
+          kind: "topic",
+          kindLabel: "调优",
+          tags: "DSV41 650E v0.35.0rc 调优 Roofline 0.8x DeepInfer 28核 EP16 MegaMoE FlashMLA QPS TPOT"
+        }
+      ]
+    },
+    {
+      id: "methodology",
+      title: "五、新模型优化方法论",
+      shortTitle: "优化方法论",
+      items: [
+        {
+          code: "5.1",
+          title: "方法论全景 (6 张图)",
+          fullTitle: "vLLM-Ascend 新模型推理优化通用方法论（6 张流程图）",
+          path: "methodology/index.html",
+          kind: "hub",
+          kindLabel: "方法论",
+          tags: "方法论 新模型 优化 瓶颈 定位 七类 优先级 KV 容量 对抗审查 工作单 SVG"
+        },
+        {
+          code: "5.2",
+          title: "症状分诊与任务生成",
+          fullTitle: "症状分诊与优化任务生成器（交互式排期与 Markdown 导出）",
+          path: "methodology/planner.html",
+          kind: "topic",
+          kindLabel: "工作台",
+          tags: "分诊 任务单 排期 人日 保守排序 导出 Markdown TTFT TPOT 吞吐"
+        }
+      ]
+    },
+    {
+      id: "prs",
+      title: "六、个人实战 PR 馆",
+      shortTitle: "实战 PR 馆",
+      items: [
+        {
+          code: "6.0",
+          title: "PR 拆解与上游履历",
+          fullTitle: "个人实战 PR 拆解馆、历史合入履历与专题总览",
           path: "prs/index.html",
           kind: "hub",
           kindLabel: "总览",
-          tags: "PR 实战 拆解 专题 映射 总览 A5"
+          tags: "PR 实战 拆解 履历 20570 8375 8318 PaddleOCR 专题 映射 总览 A5"
         },
         {
           code: "#23346",
@@ -445,7 +540,7 @@
       brandMark,
       el("span", { className: "vs-brand-text" }, [
         el("span", { className: "vs-brand-title", text: "vLLM-Ascend 学习站" }),
-        el("span", { className: "vs-brand-sub", text: "调度 · 特性 · 算子 · 实战 PR" })
+        el("span", { className: "vs-brand-sub", text: "学习材料 · DSV4.1 全景 · 实战 PR" })
       ])
     ]);
 
@@ -470,8 +565,8 @@
       type: "search",
       className: "vs-search-input",
       id: "vsSearchInput",
-      placeholder: "搜索 30 篇 (MLA / MoE / 23346)",
-      "aria-label": "搜索全站 30 篇目录",
+      placeholder: "搜索 " + FLAT.length + " 篇 (DSV41 / MLA)",
+      "aria-label": "搜索全站 " + FLAT.length + " 篇目录",
       autocomplete: "off"
     });
     var searchKbd = el("span", { className: "vs-search-kbd", id: "vsSearchKbd", text: "/" });
@@ -554,7 +649,7 @@
     var emptyMsg = el("div", {
       className: "vs-empty-msg",
       id: "vsEmptyMsg",
-      text: "未找到匹配章节。试试搜索：MLA、MoE、ACLGraph、KV、PCP、EPLB、23346"
+      text: "未找到匹配章节。试试搜索：DSV41、Roofline、方法论、MLA、MoE、ACLGraph、PCP、23346"
     });
     treeNav.appendChild(emptyMsg);
 
@@ -563,7 +658,8 @@
       el("span", { text: "离线版 · 0 CDN" }),
       el("div", { className: "vs-foot-links" }, [
         el("a", { href: resolveHref("index.html"), text: "首页" }),
-        el("a", { href: resolveHref("wiki/index.html"), text: "Wiki" }),
+        el("a", { href: resolveHref("dsv41/index.html"), text: "DSV4.1" }),
+        el("a", { href: resolveHref("methodology/index.html"), text: "方法论" }),
         el("a", { href: resolveHref("prs/index.html"), text: "PR馆" })
       ])
     ]);
@@ -686,7 +782,7 @@
       buildAutoRightToc(pageClass);
     }
 
-    // 7. Bottom Prev / Next Book Navigation on ALL 30 pages
+    // 7. Bottom Prev / Next Book Navigation on all pages
     insertPrevNext(pageClass, prevItem, nextItem);
 
     // 8. Wire interactions (search, drawer, collapse, fold-all, scroll progress)
@@ -713,7 +809,7 @@
     var seen = {};
     var entries = [];
 
-    // Collect h2 headings, plus explicit [data-toc-sub] subheadings (e.g. homepage 4 map pillars)
+    // Collect h2 headings, plus explicit [data-toc-sub] subheadings (e.g. homepage map chapters)
     var nodes = container.querySelectorAll("h2, [data-toc-sub]");
     for (var i = 0; i < nodes.length; i++) {
       var h = nodes[i];
@@ -915,7 +1011,7 @@
       foldAllBtn.textContent = allExpanded ? "全部折叠" : "全部展开";
     });
 
-    // Live keyword filter across all 30 items
+    // Live keyword filter across all items
     function applyFilter() {
       var raw = (searchInput.value || "").trim().toLowerCase();
       var tokens = raw ? raw.split(/\s+/).filter(Boolean) : [];

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DSV4.1 版本对照 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="DeepSeek-V4.1 专题导航">
+    <a href="index.html">专题全景</a>
+    <a href="architecture.html">架构与源码精读</a>
+    <a href="versions.html" aria-current="page">版本对照 (24 快照)</a>
+    <a href="mechanisms.html">87 组机制与审计台账</a>
+    <a href="changes.html">上游提交检索 (8,436)</a>
+    <a href="tuning.html">调优实战与 Roofline</a>
+  </nav>
+
+  <header class="hero-panel">
+    <small>专题 04 / 03 · 24 个源码快照（v0.27.1rc1 → v0.35.0rc1 &amp; main）· 2026-12-24</small>
+    <h1>DSV4.1 版本对照</h1>
+    <p>每次升级究竟改变了哪些文件？任选两个标签、发布分支或主线快照，逐路径核对 Git blob 差异与升级前验证清单。</p>
+  </header>
+
+  <p>DeepSeek-V4.1-Flash 在 vLLM-Ascend 中的演进可以沿三条主线追踪：先让模型按正确布局跑通，再缩小长前缀后的重算范围，最后减少每一轮的搬运和等待。挑选部署版本时，先锁定硬件、权重、vLLM Core 和插件提交，再选对应路径。</p>
+
+  <aside class="warn"><b>版本提醒：</b><a data-rev="4ec48886" data-file="docs/source/user_guide/release_notes.md#L154-L156">官方明确要求避开 v0.30.0.post1，改用 post2</a>。<code>post1</code> 标签指向 12 月 4 日的 <code>dd74d990</code>，包含后续共享表实现；<code>post2</code> 回到 0.30 维护线。标签快照不能替代核对实际打包进 wheel 的代码指纹。</aside>
+
+  <h2 id="compare">任选两个快照，核对改动落点</h2>
+  <div class="demo">
+    <div class="controls">
+      <label>基线 A<select id="base"></select></label>
+      <button id="swap">交换</button>
+      <label>目标 B<select id="target"></select></label>
+    </div>
+    <div class="controls">
+      <label>范围<select id="scope">
+        <option value="">模型与相关路径</option>
+        <option value="models/deepseek_v41/">仅模型目录</option>
+        <option value="engram">Engram</option>
+        <option value="replay">Replay</option>
+        <option value="ascend_store">AscendStore 两处关键文件</option>
+      </select></label>
+      <label><input type="checkbox" id="same"> 显示相同文件</label>
+    </div>
+    <p id="delta" aria-live="polite"></p>
+    <div id="diff"></div>
+  </div>
+
+  <details><summary>覆盖口径与复查方法</summary>
+    <p>24 份源码快照含 12/23 的 3 个历史点，其余包括 0.27.1rc1 至 0.35.0rc1 的 12 个标签、8 个发布分支和 <code>main</code>。与标签相同的 0.28、0.29 分支不重复列出。日期取 Git 作者日期，分支固定到采集时的提交。逐路径比较 Git blob，重命名按一删一增统计。范围含模型目录、路径命中 <code>dsa_v41</code> / <code>dsv41</code> / <code>deepseek_v41</code> / <code>swa_bounded_replay</code> 的文件和 AscendStore 的 <code>pool_scheduler.py</code>、<code>kv_transfer.py</code>。相同仅代表所选文件字节相同，其他算子、Core、配方和依赖仍可变化。行内 SHA 可直接打开两端上游源码。</p>
+  </details>
+
+  <h2 id="branches">标签和维护分支，还差哪一步</h2>
+  <p>标签记录发布时的代码，维护分支可以继续接收修复。下表按版本线排列；对照器只统计上面列出的文件，表中直接链接到超出对照范围的公共实现。</p>
+  <div class="gridtable"><table><thead><tr><th>比较起点</th><th>维护分支快照</th><th>V4.1 模型目录</th><th>另一个检查点</th></tr></thead><tbody>
+  <tr><td>0.30 post2</td><td><code>c8022654</code></td><td>17 个相同</td><td><a data-rev="c8022654" data-file="vllm_ascend/patch/platform/patch_kv_cache_utils.py#L574-L585">池容量估算</a></td></tr>
+  <tr><td>0.31 rc1</td><td><code>c40e8db1</code></td><td>19 个相同</td><td><a data-rev="c40e8db1" data-file="vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/pull_worker.py#L125-L132">传输元数据解码</a></td></tr>
+  <tr><td>0.32 rc1</td><td><code>341ff58b</code></td><td>3 个修改</td><td><a data-rev="341ff58b" data-file="decoder_replay_state.py#L343-L396">重放与流依赖</a></td></tr>
+  <tr><td>0.34 rc1</td><td><code>d10a1ff4</code></td><td>4 个修改</td><td><a data-rev="d10a1ff4" data-file="engram/model_state.py">Engram 图输入</a></td></tr>
+  <tr><td>0.35 rc1</td><td><code>896dcd13</code></td><td>36 个相同</td><td><a data-rev="896dcd13" data-file="vllm_ascend/distributed/eplb/eplb_communicator.py#L71-L103">HIXL 链路选择</a></td></tr>
+  </tbody></table></div>
+
+  <details open><summary>如何把差异变成升级前的验证项</summary>
+    <p><b>0.30 与 0.31：</b>0.30 分支的 V4 公共内存估算改为复用布局规划器，连尾部草稿槽位一起计算；压测前记录同一显存预算下可用的块数，核对实际模型是否走该逻辑。0.31 分支在 Mooncake 的多个接收点用指定类型的 msgpack 解码器；跨版本 P/D 要先用短请求核对元数据收发，再拉长前缀，模型权重相同无法排除协议差异。</p>
+    <p><b>0.32：</b>普通重放把部分元数据构造移到生产流上，消费者先等就绪事件，然后才复用缓冲区。PCP 已涉及集合通信，仍保留原流序。测普通路径要看元数据和计算重叠了多少，测 PCP 则要先保证所有 rank 的通信顺序一致。</p>
+    <pre><code>producer = None if plan.uses_pcp_replay else inputs.metadata_producer_stream
+if producer is None:
+    self.metadata = self._build_metadata(plan.replay_inputs, offsets)
+else:
+    self._submit_compact_metadata(plan.replay_inputs, offsets, producer)</code></pre>
+    <small>releases/v0.32.0rc · 341ff58b · models/deepseek_v41/decoder_replay_state.py L349–353 · 已裁剪</small>
+    <p><b>0.35：</b>EPLB 的 HIXL 初始化在识别到 950 且使用官方绑定时指定 <code>PEER2PEER</code>，兼容绑定不传该选项。源码注释解释了单机交换平面未配置时连接超时的情形。应先查绑定、设备识别、初始化日志与跨卡连通性，再讨论均衡后推理吞吐。<button data-pair="4ec48886,896dcd13">检查 0.35 模型差异</button></p>
+  </details>
+
+  <h2 id="start">0.27 → 0.29　从哪里开始读模型</h2>
+  <p>0.27.1rc1、其维护分支及 0.28.0.rc1 中都没有独立的 <code>models/deepseek_v41/</code>。在本组标签里，<a data-rev="b3d3bb68" data-file="model.py">0.29.0.rc1</a> 已把模型、视觉接入、压缩器、稀疏索引、Engram 和 DSpark 分开。先读 <a data-rev="b3d3bb68" data-file="cache_config.py">cache_config</a> 定位 KV 规格，再看 <a data-rev="b3d3bb68" data-file="indexer.py">indexer</a> 读什么。目录出现只证明这里有实现，支持的卡型和精度另看发布声明。</p>
+
+  <h2 id="v30">0.30　从能跑到可复用</h2>
+  <p><b>rc1：</b>相对 0.29 新增 <a data-rev="5f828ad6" data-file="mixed_quant_attention.py">混合量化注意力</a>与 Engram 的模型级状态。MRv2 接入、<code>torch.compile</code> 和 PCP 分别改变执行器、编译边界、输入分片。原地 RoPE、复用筛选后的旋转表和去掉 indexer/SP 冗余复制，省的是临时张量读写。验证时看启动阶段、稳态带宽和首字三项。<a data-pr="16899"></a> <a data-pr="18081"></a> <a data-pr="17992"></a></p>
+  <p><b>rc2 → 正式版：</b>rc1 与 rc2 的插件目录无差异，rc2 发布分支另有权重链接调整。rc2 到正式版在模型子目录内只改了 <code>engram/npu.py</code> 和 <code>vl_model.py</code>。<a data-rev="c09d3e20" data-file="docs/source/user_guide/release_notes.md">正式版说明</a>重新界定了 TurboQuant 4-bit latent KV 的适用对象，写的是 A2/A3 的 V4 Flash，不要把这条直接配给 V4.1。<button data-pair="8fde6d4e,c09d3e20">看正式版差异</button></p>
+  <p><b>post2：</b>A3 池化时，分块预填充让旧滑窗页退出，物理槽 7 可能已经分给下一段。仍按旧键发布槽 7，后续命中就会读错。修复分两段：构建运行中请求元数据前重新取块表，异步保存时跳过无效块并保护仍在用的槽直到确认。整批等待还会减小并行度，先验精度再看吞吐。<a data-pr="21556"></a> <a data-pr="23180"></a> <a data-pr="20665"></a></p>
+  <pre><code>current_ids = self._kv_cache_manager.get_block_ids(tracker.req_id)
+for group_id in self.swa_group_ids:
+    if group_id &lt; len(current_ids) and group_id &lt; len(tracker.allocated_block_ids_by_group):
+        tracker.allocated_block_ids_by_group[group_id][:] = current_ids[group_id]</code></pre>
+  <small><a data-rev="ac653d27" data-file="vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/pool_scheduler.py#L971-L979">post2 · ascend_store/pool_scheduler.py · 已裁剪</a></small>
+  <p>试着把范围切到“仅模型目录”，再看同一对版本：这里没有变化，修复落在池化连接器。<button data-pair="c09d3e20,ac653d27">看 post2 修复</button></p>
+
+  <h2 id="v31">0.31 → 0.32　把重放缩到必要的行</h2>
+  <p><b>0.31.0rc1：</b><a data-rev="5e40bc72" data-file="decoder_replay_layers.py">层选择</a>与<a data-rev="5e40bc72" data-file="decoder_replay_state.py">批状态</a>分开。前者判断从哪一层起只需要尾窗，后者维护保留的行。前缀命中仍需恢复窗口依赖，不能让每层都无条件截断。主线 <a data-pr="17742"></a> 补编码侧，<a data-pr="18322"></a> 曾为旧 Core 提供兼容，<a data-pr="18936"></a> 将解码侧扩到多套 Runner。主线曾做过兼容，不等于每个 0.30 包都带着该改动。</p>
+  <p><b>0.32.0rc1：</b>扩到 950DT，发布矩阵列出 W8A8 和 DSpark。PCP 先算全局尾窗再分给持有它的 rank，DP 还得协调重放计划。QLI 在 A2/A3 减少 Top-K 归并、重复排序与中间搬运。检查索引集合和有效长度，再量排序时间。异步 MLA 元数据修正还要验证多批连续运行。<a data-pr="19321"></a> <a data-pr="20441"></a> <a data-pr="20518"></a></p>
+  <aside><b>开关写了也可能被关掉。</b> <a data-rev="24487f4f" data-file="vllm_ascend/platform.py#L1530-L1576">0.32.0rc1 的平台检查</a>会在重算调度、DyntraLB、profiling chunk 或 balance scheduling 生效时关闭 bounded replay。这几条路径替换了上游 schedule，缺少回退逻辑。验证要读初始化后的配置、实际 replay 行数。<button data-pair="5e40bc72,24487f4f">看重放演变</button></aside>
+
+  <h2 id="v33">0.33 → 0.34　把表共享，把空算去掉</h2>
+  <p><b>0.33：</b>截至采集日没有对应发布标签，采用 <a data-rev="622734e3" data-file="engram_lifecycle.py">releases/v0.33.0rc</a>。比 0.32rc1 多出本地共享 VMM、共享池、Host 表和 RDMA 访问。生命周期从单进程持有变成多个读者依赖同一份表。做容量实验要按物理副本计数，同时测最慢查表延迟，避免把共享映射重复计入。</p>
+  <p><b>0.34.0rc1：</b>发布矩阵覆盖 A2/A3 W4A8、W8A8 与 950DT MXFP。开启 <code>shared_engram</code> 后，官方四节点 A3 3P1D 例子最多省约 75% 主机表内存（四份同尺寸表合成一份正好省四分之三，不能套到整机 HBM）。<a data-pr="19528"></a></p>
+  <p>另一路优化减少空计算。DSpark 自适应验证 <a data-pr="21137"></a> 按请求调草稿深度，MC2/FusedMC2 默认跳过图补齐行。A3 W4A8 的<a href="tuning.html#fusion">共享专家融合</a>在并发 306 时将稳态 Decode 吞吐提高 13.33%，两组均已设置 <code>enable_fused_mc2=3</code>。INT8 NZ 权重复用另计显存收益。W8A8 的<a href="tuning.html#tile">异步 EPLB 分块优化</a>在 GSM8K 上提升输出吞吐 7.36%。<a data-rev="4ec48886" data-file="docs/source/user_guide/release_notes.md#L158-L270">0.34 发布证据</a></p>
+  <p>维护分支 <code>d10a1ff4</code> 又调整了 Engram 查表等待、图输入与量化路径。重放会跳过部分 Python 钩子，测试时要让两个形状相同而输入不同的批次连续运行，才能发现沿用旧数据的问题。<button data-pair="f76408ca,d10a1ff4">看分支增量</button></p>
+
+  <h2 id="v35">0.35　每项优化都要找生效条件</h2>
+  <p><b>12 月 24 日补查：</b>0.34 和 0.35rc 维护分支更新至 <code>cb6b874f</code> 和 <code>d008b584</code>，模型目录与前日相同。0.35.0rc1 已有混合 MQA 和 JIT 预热相关的 <a data-pr="27325"></a>、<a data-pr="27531"></a>，<code>main</code> 的 <a data-pr="27513"></a>、<a data-pr="27408"></a> 不应直接计作从 rc1 升级的新增收益。<code>main f6965d01</code> 另有 C2 校准临时页隔离 <a data-pr="26531"></a>、移除模型 <code>torch.compile</code> 并恢复上游 Breakable 默认路径 <a data-pr="25751"></a>。<a href="mechanisms.html#audit">按版本查提交</a></p>
+  <p><b>0.35.0rc1 · 950DT：</b>原生 FlashMLA 把 SWA 和 C1/C2 长缓存按专用格式存放。另一条路线用 MRv2 生产端 DCP 配合整块交错与逐层池化分散长 KV 和索引页。<strong>该版生产端 DCP 明确拒绝 FlashMLA 后端</strong>，详见<a href="architecture.html#layout">配置校验和字节账</a>。两条路线分别侧重时延和容量。</p>
+  <p>索引优化按阶段拆开：P 端看<a href="tuning.html#c2">C2 连续收集的 4096 行门槛</a>，D 端看<a href="tuning.html#select">C1 复用调度前后的三组耗时</a>，图重放再看<a href="tuning.html#slots">槽位映射合批的实际收益</a>。</p>
+  <p>Engram 增加跨 DP 的 HBM 分表 <code>embedding_across_dp</code>、MemFabric 的 <code>embedded_pool</code> / <code>standalone_pool</code>，换来不同的本地命中与远程读取成本。DSpark 复用打包投影，DeepGEMM 可以接管部分 mHC、专家和输出层。<a href="architecture.html#moe">看快路径约束</a>，再用<a href="tuning.html#published">三组不同负载的数字</a>区分局部与端到端加速。</p>
+  <p><b>分支与 main：</b>0.35rc 分支 <code>896dcd13</code> 与 rc1 的模型目录相同。<code>main b2a5e624</code> 又锁定混合分片页的层优先布局，并调整 PCP 重放下的行映射。生产端 DCP 混合分片与复制页时，错误的布局推断会让两端解释同一块内存的方式不同。<a data-rev="b2a5e624" data-file="cache_config.py">看布局注释</a> <button data-pair="4ec48886,b2a5e624">看主线增量</button></p>
+
+  <div class="cross-banner">
+    <span><b>参考链接与延伸追踪：</b>对照部署配方、发布说明或直接检索 8,436 条上游提交。</span>
+    <div class="cross-links">
+      <a class="pill-link" data-rev="4ec48886" data-file="docs/source/tutorials/models/DeepSeek-V4.1-Flash.md">官方部署配方 ↗</a>
+      <a class="pill-link" data-rev="4ec48886" data-file="docs/source/user_guide/release_notes.md">v0.35.0rc1 发布说明 ↗</a>
+      <a class="pill-link" href="changes.html?q=dsv41">追踪模型相关提交 →</a>
+    </div>
+  </div>
+</main>
+<script src="../data/versions.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="dsv41/versions.html"></script>
+</body>
+</html>

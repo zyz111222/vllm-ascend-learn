@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DeepSeek-V4.1 调优实战、Roofline 与性能实验室 · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="DeepSeek-V4.1 专题导航">
+    <a href="index.html">专题全景</a>
+    <a href="architecture.html">架构与源码精读</a>
+    <a href="versions.html">版本对照 (24 快照)</a>
+    <a href="mechanisms.html">87 组机制与审计台账</a>
+    <a href="changes.html">上游提交检索 (8,436)</a>
+    <a href="tuning.html" aria-current="page">调优实战与 Roofline</a>
+  </nav>
+
+  <header class="hero-panel">
+    <small>专题 04 / 06 · 个人昇腾工程实战 × Roofline 物理建模 × 社区与本地性能实验室</small>
+    <h1>DeepSeek-V4.1 调优实战、Roofline 与性能实验室</h1>
+    <p>把从 2026 年 10 月基线摸底到 12 月多拓扑收口的六阶段工程演进、Atlas 650E <code>v0.35.0rc</code> 加速架构与四张高清图、28 核 DeepInfer 0.8× Roofline 天花板审计，以及社区与本地压测的细粒度复算和反例放在同一页对照检验。</p>
+    <div class="badge-row">
+      <span class="badge teal">6 阶段工程演进 (2026-10 ~ 12)</span>
+      <span class="badge">Atlas 650E v0.35.0rc 四大支柱</span>
+      <span class="badge amber">28 核 Roofline &amp; 0.8× 物理边界</span>
+      <span class="badge slate">交互式 650E QPS/TPOT 复算器</span>
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-num teal">5,237 / 5,078</div>
+        <div class="kpi-label">650E Pure-D 单卡 tok/s</div>
+        <div class="kpi-sub">16K/1K 与 128K/1K（TPOT ≤ 20 ms），较 v0.34.0 提升 +81.4% / +61.7%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-num blue">12.50 QPS · 8.1 ms</div>
+        <div class="kpi-label">1P1D 128K 90% 复用 E2E</div>
+        <div class="kpi-sub">TTFT 5.90 s、单用户 >120 tok/s，较 v0.34.0 +44.6%；三级池化 11.37 QPS</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-num">32.7–33.1 ms</div>
+        <div class="kpi-label">28 核 EP16 BS64 极致步时</div>
+        <div class="kpi-sub">75% 折算 6,287–6,330 tok/s/卡，达官方 32 核 EP64 DeepInfer 75.4%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-num teal">43.31 → 36.48 ms</div>
+        <div class="kpi-label">v0.35.0rc Pure-D 配置对齐</div>
+        <div class="kpi-sub">开启 kv_consumer + recompute + 无界裁剪降 15.8%；Top-K 1024 解释余下 3.4 ms</div>
+      </div>
+    </div>
+  </header>
+
+  <div class="cross-banner">
+    <span><b>页内速览：</b>可按工程时间线顺序精读，或直接跳转至性能实验室与压测复算器。</span>
+    <div class="cross-links">
+      <a class="pill-link" href="#phases">① 六阶段演进</a>
+      <a class="pill-link" href="#practice-650e">② 650E 加速与 4 图</a>
+      <a class="pill-link" href="#roofline">③ 28 核 Roofline</a>
+      <a class="pill-link" href="#wins">④ 六个细节与反例</a>
+      <a class="pill-link" href="#scan">⑤ 交互复算器</a>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- Section 1: Six-Phase Engineering Evolution                         -->
+  <!-- ================================================================== -->
+  <h2 id="phases">一、六阶段工程调优演进全景（2026-10 ~ 2026-12）</h2>
+  <p>一次面向 748B、384 专家与 1M 上下文新模型的昇腾集群调优，很少靠单个开关一步到位，而是沿着<strong>“负载口径对齐 → 稳定与 Profiling 工具化 → 算子回归与并行扩展 → 极限算子对齐与功耗/Roofline 建模 → 上游基线对齐 → 多拓扑压测收口”</strong>六个阶段螺旋收敛。</p>
+
+  <div class="timeline">
+    <article class="phase-item">
+      <div class="phase-head">
+        <span class="badge slate">Phase 1 · 2026-10 月底</span>
+        <b>负载口径对齐与早期 PD Profiling 基线</b>
+      </div>
+      <p>首先消除“裸续写 vs Chat 模板”带来的有效长度与路由差异，固化可复现输入分布，并建立首轮双机 PD 分离 Profiling 基线，明确 Prefill 与 Decode 在 128K 长前缀下的初始耗时构成。</p>
+    </article>
+
+    <article class="phase-item">
+      <div class="phase-head">
+        <span class="badge slate">Phase 2 · 2026-11 月上中旬</span>
+        <b>PD 稳定性攻关与首套 16-Rank HTML Profiling 全景工具</b>
+      </div>
+      <p>集中清除阻断长稳压测的四类根因：Mooncake 握手超时、<code>gpu_memory_utilization</code> 过高致 MoE 路由偏斜临时张量触发 OOM GC 反向拖慢 Prefill、tau2 DSML 空内容解析异常，以及 QLI 元数据双流并发竞态；同步沉淀跨 16-rank 全景 HTML Profiling 剖析工具，使跨卡长尾与等待气泡一眼可见。</p>
+    </article>
+
+    <article class="phase-item">
+      <div class="phase-head">
+        <span class="badge">Phase 3 · 2026-11 月下旬</span>
+        <b>v0.32.0rc → main 算子级回归审计、PCP 与 EP8/EP16 扩展对照</b>
+      </div>
+      <p>逐算子完成版本升级回归审计，定位 MXFP4 分块优化（<a data-pr="22982"></a>）单算子 <strong>4.55×</strong> 加速；并行推进 PCP 上下文并行优化（<a href="../prs/pr-22872/index.html">PR #22872</a>）与 <code>fusemc2</code> 融合探索，并在 98K/633 负载下系统对比单机原生 UB（EP8）与跨机 UBoE（EP16）的扩展效率。</p>
+    </article>
+
+    <article class="phase-item">
+      <div class="phase-head">
+        <span class="badge teal">Phase 4 · 2026-12 月上中旬</span>
+        <b>DeepInfer + 28 核极致算子对齐（EP16 BS64 压至 32.7–33.1 ms）</b>
+      </div>
+      <p>将 EP16 Pure-D BS64 128K 单步迭代从 ~44+ ms 一路压至 <strong>32.7–33.1 ms</strong>（75% 折算吞吐 <strong>6,287–6,330 tok/s/卡</strong>，达到官方 32 核 EP64 DeepInfer 基准的 <strong>75.4%</strong>）：组合落地 MegaMoE 28→20 AIC 低时延核、CATLASS/FlashInfer 28 核融合 Wv/O、Engram EP16 HBM 常驻、<code>deepselect_sampling_top_k=1024</code> 与 FP32 LMHead，并系统查明 780W/830W/900W 功耗墙脉冲降频对慢步漂移的支配影响。</p>
+    </article>
+
+    <article class="phase-item">
+      <div class="phase-head">
+        <span class="badge amber">Phase 5 · 2026-12 月中下旬</span>
+        <b>上游 / 0day v0.35.0rc 黄金基线对齐（43.31 → 36.48 ms，−15.8%）</b>
+      </div>
+      <p>将实验结论回灌到上游 <code>v0.35.0rc</code> 服务化分支，查明 Pure-D 必须同时配置 <code>kv_consumer</code> + <code>recompute_scheduler_enable</code> + <code>--no-swa-bounded-replay</code>，单步由 <strong>43.31 ms</strong> 降至 <strong>36.48 ms（−15.8%）</strong>；并将相对极致核的余下 <code>+3.40 ms</code> 缺口精准定位于缺失 <code>deepselect_sampling_top_k=1024</code>（全词表 <code>[256, 129280]</code> 采样单步即占 <strong>4.17 ms</strong>）。</p>
+    </article>
+
+    <article class="phase-item">
+      <div class="phase-head">
+        <span class="badge teal">Phase 6 · 2026-12-20 ~ 12-23</span>
+        <b>v0.35.0rc 五套拓扑基准收口与压测口径固化</b>
+      </div>
+      <p>完成 Atlas 650E 双机、650 双机、<code>650 P + 650E D</code> 异构 <code>uboe:device</code>、单机 8 卡混部（650E / 650）五套拓扑基准验收，固化“压测去 <code>--debug</code>、Pure-P 均匀 RR、Pure-D 4C 稳态窗口、灵衢三级 KV 池化 0 失败 0 驱逐”验收口径。</p>
+    </article>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- Section 2: Atlas 650E v0.35.0rc Practice & 4 Figures               -->
+  <!-- ================================================================== -->
+  <h2 id="practice-650e">二、Atlas 650E（v0.35.0rc）推理加速实践与架构拆解</h2>
+  <p>基于 <strong>Atlas 650E（Ascend 950DT）</strong>——单机 8 颗 950DT、整机最高 12.48 PFLOPS @MXFP4、768 GB 显存、单卡最高 4.0 TB/s 读写带宽，依托灵衢双机 16 卡免交换互联与三级 KV 池化——配合 <strong>vLLM-Ascend v0.35.0rc（Atlas 650E POC）</strong>与专项 DeepInfer 算子库，双机 1P1D（双端 <code>DP8 + TP1 + EP8</code>、Engram 常驻 HBM、解码 W4A4）在全部稳态压测中均实现 <strong>0 请求失败</strong>。</p>
+
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="../assets/dsv41/fig1_perf_vs_034.png" alt="Atlas 650E DeepSeek-V4.1-Flash 性能表现与 v0.34.0 对比" loading="lazy">
+    </div>
+    <figcaption>
+      <span><b>图 1 · Atlas 650E × DeepSeek-V4.1-Flash 性能表现（对比 v0.34.0）</b>：双机 1P1D 纯解码突破 5,000+ tok/s/卡，端到端吞吐提升 +44.6%～+48.0%。</span>
+      <a href="../assets/dsv41/fig1_perf_vs_034.png" target="_blank" rel="noopener">新标签打开高清图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr>
+          <th style="width:22%;">部署形态与场景</th>
+          <th style="width:18%;">输入 / 输出与复用</th>
+          <th style="width:24%;">稳态实测核心成绩</th>
+          <th style="width:16%;">相对 v0.34.0</th>
+          <th style="width:20%;">时延约束与关键条件</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>双机 Pure-D</b><br>8D · DP8/TP1/EP8 · W4A4</td>
+          <td>16K / 1K（100% 命中）</td>
+          <td><b>5,237 tok/s/卡</b>（40.92 QPS @C700；峰值 43.83 QPS @C720）</td>
+          <td class="ok">+81.4%</td>
+          <td>TPOT ≤ 20 ms（均值 19.45 ms @C700）</td>
+        </tr>
+        <tr>
+          <td><b>双机 Pure-D</b><br>8D · DP8/TP1/EP8 · W4A4</td>
+          <td>128K / 1K（100% 命中）</td>
+          <td><b>5,078 tok/s/卡</b>（39.67 QPS @C700）</td>
+          <td class="ok">+61.7%</td>
+          <td>TPOT ≤ 20 ms（2,800 条均值 19.995 ms）</td>
+        </tr>
+        <tr>
+          <td><b>双机 1P1D E2E</b><br>8P + 8D · Mooncake V2</td>
+          <td>16K / 1K（0% 复用）</td>
+          <td><b>11.09 QPS</b>（TTFT 3.77 s，TPOT 7.54 ms）</td>
+          <td class="ok">+48.0%</td>
+          <td>TTFT ≤ 4 s、TPOT ≤ 20 ms</td>
+        </tr>
+        <tr>
+          <td><b>双机 1P1D E2E</b><br>8P + 8D · Mooncake V2</td>
+          <td>128K / 1K（90% 复用）</td>
+          <td><b>12.50 QPS</b>（TTFT <b>5.90 s</b>，TPOT <b>8.1 ms</b>，>120 tok/s/user）</td>
+          <td class="ok">+44.6%</td>
+          <td>TTFT ≤ 10 s、TPOT ≤ 20 ms</td>
+        </tr>
+        <tr>
+          <td><b>双机 1P1D + 三级 KV 池化</b><br>MooncakeV2 + AscendStore</td>
+          <td>128K / 1K（90% 复用）</td>
+          <td><b>11.37 QPS</b>（TTFT 7.82 s，TPOT 7.46 ms）</td>
+          <td>0 失败 / 0 驱逐</td>
+          <td>DRAM 320 GiB + SSD 160 GiB 稳定承接外溢</td>
+        </tr>
+        <tr>
+          <td><b>单机 8 卡 1M 上下文</b><br>Engram CPU 卸载 + DP 共享</td>
+          <td>128K / 1K（90% 复用）</td>
+          <td><b>792 tok/s</b>（TPOT ≤ 20 ms，均值 19.0 ms）<br><b>1,485 tok/s</b>（TPOT ≤ 50 ms）</td>
+          <td>单机承载 748B</td>
+          <td><code>cpu_offload: true, dp_shared_memory: true</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <aside class="info"><b>性能口径说明：</b>上述 POC 性能基于专项性能测试配置采集，包含模拟专家负载分布与指定 DSpark 投机采信长度；真实业务吞吐会随请求长度分布、真实专家热度及投机接受率波动，功能与语义正确性须在关闭强制均衡路由下独立验收。</aside>
+
+  <figure class="figure-card">
+    <div class="fig-body">
+      <img src="../assets/dsv41/fig2_650e_opt_arch.png" alt="Atlas 650E DeepSeek-V4.1-Flash 推理加速全景架构" loading="lazy">
+    </div>
+    <figcaption>
+      <span><b>图 2 · Atlas 650E × DeepSeek-V4.1-Flash 推理加速架构</b>：算子层深度融合流水与框架调度层去冗余、削空耗协同配合。</span>
+      <a href="../assets/dsv41/fig2_650e_opt_arch.png" target="_blank" rel="noopener">新标签打开高清图 ↗</a>
+    </figcaption>
+  </figure>
+
+  <h3>2.1 算子层与框架调度层四大优化支柱</h3>
+  <div class="dual-track">
+    <section class="track-card track-a">
+      <span class="badge">算子层 · 深度融合与流水重排</span>
+      <h3>W4A4 MegaMoE · FlashMLA · DeepSelect</h3>
+      <ul>
+        <li><b>MegaMHC 前导三精度融合 + W4A4 MegaMoE</b>：路由专家加载期预排紧凑 FP4 布局；前置 <code>MegaMHC</code> 一次读入隐藏状态，片上完成归一化与残差混合并同步输出三路差异化精度——<b>BF16 路由门控</b>保选路精度、<b>FP8 共享专家</b>、<b>FP4 路由输入</b>，消除重复访存与量化；围绕核数整除边界重排分块，按物理互联自适应选择 Prefill 高吞吐搬运与 Decode 轻量对称内存点对点直写。</li>
+        <li><b>原生 FlashMLA + 融合 Wv/O 多级流水</b>：片上原地完成滑窗 FP8 与压缩历史 FP4 混合精度联合注意，长前缀页描述符下沉设备端并单步复用；重构融合 <code>Wv/O</code> 请求维大块与多级片上缓冲，掩盖权重加载与矩阵乘并泛化至任意 Decode 批量。</li>
+        <li><b>DeepSelect + DeepGEMM</b>：稀疏检索复用主注意力量化输入；小批量 Decode 零拷贝分页直算、大批量 Prefill 临时连续聚集吃满带宽，并打通混合批因果长度判定；稠密线性层统一走 <code>DeepGEMM</code>。</li>
+      </ul>
+    </section>
+
+    <section class="track-card track-b">
+      <span class="badge teal">框架与调度层 · 去冗余与稳长尾</span>
+      <h3>有界重放 · MRv2 · EPLB · Mooncake V2</h3>
+      <ul>
+        <li><b>有界 SWA 重放跳层与 MoE 去 Padding</b>：超长分块 Prefill 开启 <code>--swa-bounded-replay</code>，自动裁剪尾窗外早期分块的后 19 层解码重放与缓存占用；MoE 路由前跳过无效填充 Token 释放有效算力。</li>
+        <li><b>Model Runner V2 + <code>FULL_DECODE_ONLY</code> ACLGraph</b>：将单步仅数毫秒的整步解码录为静态图一次下发，持久化复用元数据与输入缓冲，削减主机侧视图重建与调度空耗。</li>
+        <li><b>动态 EPLB（STAIR）</b>：实时追踪热门专家并在线平滑迁移冗余副本，底层路由核原地刷新物理映射表，压平跨卡 Combine 拖尾。</li>
+        <li><b>Mooncake V2 逐请求异步传 KV</b>：Decode 端单请求 KV 到齐即刻进入计算，消除长短请求混跑时的跨机队头阻塞。</li>
+      </ul>
+    </section>
+  </div>
+
+  <div class="figure-grid">
+    <figure class="figure-card">
+      <div class="fig-body">
+        <img src="../assets/dsv41/fig3_megamoe_w4a4_flow.png" alt="MegaMHC 前导融合与 W4A4 MegaMoE 执行流程" loading="lazy">
+      </div>
+      <figcaption>
+        <span><b>图 3 · MegaMHC 前导三精度融合与 W4A4 MegaMoE 流程</b></span>
+        <a href="../assets/dsv41/fig3_megamoe_w4a4_flow.png" target="_blank" rel="noopener">新标签打开 ↗</a>
+      </figcaption>
+    </figure>
+
+    <figure class="figure-card">
+      <div class="fig-body">
+        <img src="../assets/dsv41/fig4_flashmla_wvo_flow.png" alt="DeepSelect 稀疏检索与原生 FlashMLA 片上流水" loading="lazy">
+      </div>
+      <figcaption>
+        <span><b>图 4 · DeepSelect 稀疏检索与原生 FlashMLA / WvO 片上流水</b></span>
+        <a href="../assets/dsv41/fig4_flashmla_wvo_flow.png" target="_blank" rel="noopener">新标签打开 ↗</a>
+      </figcaption>
+    </figure>
+  </div>
+
+  <h3>2.2 脱敏 1P1D 关键配置要点（v0.35.0rc POC）</h3>
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr>
+          <th style="width:20%;">配置维度</th>
+          <th style="width:40%;">Prefill 节点（8×950DT）</th>
+          <th style="width:40%;">Decode 节点（8×950DT）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>并行与 EPLB</b></td>
+          <td><code>DP8 / TP1 / EP8 / PCP1</code> + <code>--enable-eplb</code>（STAIR，<code>num_redundant_experts: 16</code>）</td>
+          <td><code>DP8 / TP1 / EP8 / PCP1</code> + <code>--enable-eplb</code>（STAIR，<code>num_redundant_experts: 16</code>）</td>
+        </tr>
+        <tr>
+          <td><b>算子后端</b></td>
+          <td><code>FLASHMLA_MEGA_ATTN_DSV41</code> · <code>deep_gemm</code> · <code>deep_select</code> · <code>deep_gemm_mega_moe</code></td>
+          <td><code>FLASHMLA_MEGA_ATTN_DSV41</code> · <code>deep_gemm</code> · <code>deep_select</code> · <code>deep_gemm_mega_moe_opt</code>（<code>enable_jit_warmup: false</code>）</td>
+        </tr>
+        <tr>
+          <td><b>图模式与重放</b></td>
+          <td><code>--enforce-eager</code> · <code>--enable-prefix-caching</code> · <code>--swa-bounded-replay</code></td>
+          <td><code>FULL_DECODE_ONLY</code>（<code>max_decode_cudagraph_capture_requests: 92</code>）· <code>--no-enable-prefix-caching</code> · <code>--no-swa-bounded-replay</code></td>
+        </tr>
+        <tr>
+          <td><b>调度与 KV 传输</b></td>
+          <td><code>max-num-batched-tokens 10240</code> · <code>max-num-seqs 16</code> · <code>MooncakeConnectorV2 (kv_producer)</code></td>
+          <td><code>max-num-batched-tokens 1024</code> · <code>max-num-seqs 92</code> · <code>recompute_scheduler_enable: true</code> · <code>combine_quant_mode: 4</code> · <code>MooncakeConnectorV2 (kv_consumer)</code></td>
+        </tr>
+        <tr>
+          <td><b>Engram 与上下文</b></td>
+          <td colspan="2">统一 <code>--max-model-len 1048576</code>、<code>--quantization deepseek_v4_fp8</code>；双机 1P1D 设 <code>cpu_offload: false</code>（单机 8 卡改为 <code>cpu_offload: true, dp_shared_memory: true</code>）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <details>
+    <summary>展开查看脱敏 1P1D 启动命令骨架（ARM64 / openEuler 24.03 + CANN 9.3.0 + MRv2）</summary>
+    <p>按实际网卡名、节点占位 IP 与本地权重挂载路径替换 <code>&lt;NIC&gt;</code>、<code>&lt;PREFILL_IP&gt;</code>、<code>&lt;DECODE_IP&gt;</code> 即可使用；跨超节点 UBoE 场景按需追加 <code>ASCEND_GLOBAL_RESOURCE_CONFIG='{"comm_resource_config.protocol_desc":["uboe:device"]}'</code>。</p>
+<pre><code># 公共环境变量骨架（P / D 节点通用）
+export VLLM_USE_V2_MODEL_RUNNER=1 VLLM_USE_FASTOKENS=1 VLLM_ENGINE_READY_TIMEOUT_S=3600
+export VLLM_HOST_IP="&lt;LOCAL_IP&gt;" HCCL_IF_IP="&lt;LOCAL_IP&gt;"
+export GLOO_SOCKET_IFNAME="&lt;NIC&gt;" TP_SOCKET_IFNAME="&lt;NIC&gt;" HCCL_SOCKET_IFNAME="&lt;NIC&gt;"
+export HCCL_OP_EXPANSION_MODE=CCU_SCHED HCCL_BUFFSIZE=1024
+export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True OMP_PROC_BIND=false OMP_NUM_THREADS=1
+export ASCEND_LOCAL_COMM_RES='{"version":"1.3"}'
+
+# Prefill 核心差异项（每 rank 独立端口 7100+rank）
+--max-num-batched-tokens 10240 --max-num-seqs 16 --gpu-memory-utilization 0.95 \
+--kernel-config '{"moe_backend":"deep_gemm_mega_moe"}' \
+--enable-prefix-caching --swa-bounded-replay --enforce-eager \
+--speculative-config '{"method":"dspark","num_speculative_tokens":5,"enforce_eager":true}' \
+--kv-transfer-config '{"kv_connector":"MooncakeConnectorV2","kv_role":"kv_producer","kv_port":26010}'
+
+# Decode 核心差异项（每 rank 独立端口 7100+rank）
+--max-num-batched-tokens 1024 --max-num-seqs 92 --gpu-memory-utilization 0.93 \
+--kernel-config '{"moe_backend":"deep_gemm_mega_moe_opt","enable_jit_warmup":false}' \
+--no-enable-prefix-caching --no-swa-bounded-replay \
+--compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY","max_decode_cudagraph_capture_requests":92}' \
+--additional-config '{"multistream_engram_overlap":false,"combine_quant_mode":4,"scheduler_config":{"recompute_scheduler_enable":true}}' \
+--kv-transfer-config '{"kv_connector":"MooncakeConnectorV2","kv_role":"kv_consumer","kv_port":27010}'</code></pre>
+  </details>
+
+  <!-- ================================================================== -->
+  <!-- Section 3: DeepInfer 28-Core Roofline & 0.8x Ceiling Audit         -->
+  <!-- ================================================================== -->
+  <h2 id="roofline">三、DeepInfer 28 核极致算子对齐与 0.8× 理论天花板（Roofline 审计）</h2>
+  <p>面向“在 28 核 Ascend 950DT 机器上能否追到官方 32 核 DeepInfer 离线基准的 0.8×”这一核心工程问题，我们结合内核源码反汇编/实测、HBM 带宽核算与功耗采样，建立了严格的 Roofline 物理边界模型。</p>
+
+  <div class="gridtable">
+    <table class="wrap-table">
+      <thead>
+        <tr>
+          <th style="width:20%;">阶段与基准口径</th>
+          <th style="width:24%;">官方 32 核 DeepInfer 离线基准<br><small>950DT-PC16 UBL128</small></th>
+          <th style="width:20%;">0.8× 目标线</th>
+          <th style="width:22%;">28 核实测 / 理论天花板</th>
+          <th style="width:14%;">0.8× 可达性</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>Prefill（EP8）</b><br>计算受限区</td>
+          <td><b>29,800</b> new tok/s/卡<br>（单步 <b>274.90 ms</b>）</td>
+          <td><b>23,840</b> new tok/s/卡<br>（<b>343.62 ms</b>）</td>
+          <td><b>312–333 ms</b><br>（占官方基准 <b>83%–88%</b>）</td>
+          <td class="ok">可达标</td>
+        </tr>
+        <tr>
+          <td><b>Decode（MTP3 @75%）</b><br>官方 EP64 vs 本机 EP16 BS64</td>
+          <td><b>8,400</b> tok/s/卡<br>（EP64 BS64 单步 <b>24.76 ms</b>）</td>
+          <td><b>6,720</b> tok/s/卡<br>（<b>30.95 ms</b>）</td>
+          <td>实测最优 <b>32.7–33.1 ms</b><br>（6,287–6,330 tok/s/卡 = <b>75.4%</b>）<br>跨机 EP16 物理边界 <b>33.1–38.9 ms</b>（63.6%–74.8%）</td>
+          <td class="fail">物理封顶</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>3.1 三项关键 Roofline 与换算修正</h3>
+  <ol>
+    <li>
+      <b>MTP 接受率折算修正公式（禁止粗略乘 0.75）</b>：当对比不同投机接受率 <code>a</code> 的实测吞吐与官方 MTP3 @75% 基准（期望每步产出 <code>1 + 3 × 0.75 = 3.25</code> token）时，应按真实产出比换算：
+      <pre><code>aligned_tok_s = raw_tok_s * 3.25 / (1 + 3 * a)</code></pre>
+      例如在全接受（<code>a = 1.0</code>，每步固定产出 4 token）的压测配置下，折算系数为 <code>3.25 / 4 = 0.8125</code>，而非粗略乘 <code>0.75</code>。
+    </li>
+    <li>
+      <b>Roofline 修正 #1 · MegaMoE 真实计算天花板是 FP8 而非 FP4</b>：核对 <code>mega_moe.hpp</code> 实现可见，W4A4 MegaMoE 在片上先由 <b>AIV 将紧凑 FP4 权重反量化为 FP8</b>，再送入 <b>AIC 执行 FP8 × FP8 矩阵乘</b>。按 FP4 标称算力算 MFU 会严重误判为“算力未吃满”；按真实的 FP8 矩阵算力核算，健康卡实测 MFU 已达 <strong>~80%+</strong>，留给单核纯计算微调的余量极为有限。
+    </li>
+    <li>
+      <b>Roofline 修正 #2 · Decode EP 拓扑相变 + 28 核脉冲式功耗墙</b>：固定 BS64、MTP3 时，单卡 MoE 总计算量恒定为 <strong>5.07 TFLOPs</strong>，但每卡承载的路由专家数与权重读取字节随 EP 并行度<strong>反比缩放</strong>。从官方 EP64 退化到双机 EP16 时，Decode 从<strong>计算受限</strong>发生相变，落入<strong>深度 HBM 带宽受限</strong>区间；叠加 28 核芯片在 780W/830W/900W 功耗墙下的脉冲式半频降频，单这一项即解释了多机稳态压测中慢步漂移的 <strong>89.1%</strong>。
+    </li>
+  </ol>
+
+  <div class="gridtable">
+    <table>
+      <thead>
+        <tr>
+          <th>Decode EP 拓扑</th>
+          <th>本地路由专家数 / 卡</th>
+          <th>单步 MoE 计算量</th>
+          <th>单步权重读取量</th>
+          <th>算术强度 (AI)</th>
+          <th>Roofline 主导瓶颈</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>EP64（官方基准）</b></td>
+          <td>7 专家 / 卡</td>
+          <td>5.07 TFLOPs</td>
+          <td>5.92 GB</td>
+          <td><b>826 F/B</b></td>
+          <td class="ok">计算受限（高 MFU）</td>
+        </tr>
+        <tr>
+          <td><b>EP32</b></td>
+          <td>13 专家 / 卡</td>
+          <td>5.07 TFLOPs</td>
+          <td>10.35 GB</td>
+          <td><b>445 F/B</b></td>
+          <td>计算 / 带宽拐点过渡区</td>
+        </tr>
+        <tr>
+          <td><b>EP16（双机 16 卡）</b></td>
+          <td>24 专家 / 卡</td>
+          <td>5.07 TFLOPs</td>
+          <td>18.48 GB</td>
+          <td><b>241 F/B</b></td>
+          <td class="fail">深度 HBM 带宽受限</td>
+        </tr>
+        <tr>
+          <td><b>EP8（单机 8 卡）</b></td>
+          <td>48 专家 / 卡</td>
+          <td>5.07 TFLOPs</td>
+          <td>36.21 GB</td>
+          <td><b>120 F/B</b></td>
+          <td class="fail">极度 HBM 带宽受限</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <aside class="warn"><b>工程决策边界：</b>28 核 EP8 Prefill 可稳定达标 0.8×（312–333 ms / 83%–88%）；而 28 核跨机 EP16 BS64 固定 MTP3 Decode 在 32.7–33.1 ms 附近已贴近 HBM 带宽与互联的物理天花板（63.6%–74.8%）。若要系统性跨过 0.8×（30.95 ms / 6,720 tok/s/卡），不能再寄望于零散小算子微调，而需从拓扑或硬件侧破局：<b>① 扩至 EP32 / EP64 摊薄单卡权重读取；② 切换至完整 32 核硬件；③ 提高单卡批量至 BS96–128 并配合 DSpark Varlen 提升算术强度。</b></aside>
+
+  <!-- ================================================================== -->
+  <!-- Section 4: Performance Lab (Full Migration of study/lab.html)      -->
+  <!-- ================================================================== -->
+  <h2 id="wins">四、性能实验与反例实验室 · 容易忽略的六个性能细节</h2>
+  <p>一次请求先等首字（TTFT），再等后续每个字（TPOT）。两者都达标，才值得比较每秒完成多少请求（QPS）。以下把社区发布数据、本地服务压测与单步剖析分开拆解。前四项是 DeepSeek-V4.1 Flash，后两项来自其他模型，适合学习排查方法。表里列的是上游各自的实验，版本列用于定位代码。硬件、基线和计时窗口不同，收益不能相加。</p>
+
+  <div class="gridtable"><table>
+  <thead><tr><th>现象与排查入口</th><th>先看哪个细节</th><th>原实验观察</th></tr></thead><tbody>
+  <tr><td><a href="#fusion">A3 同样配置，Decode 速度不同</a></td><td>0.34rc1 · 共享专家有没有单独跑</td><td>并发 306，稳态吞吐 +13.33%</td></tr>
+  <tr><td><a href="#tile">小批量 MoE 路由慢</a></td><td>0.34rc1 · 分块按路由项数计算</td><td>GSM8K 输出吞吐 +7.36%</td></tr>
+  <tr><td><a href="#c2">长前缀反复查页</a></td><td>0.35rc1 · C2 索引键能否跨块复用</td><td>未命中输入吞吐 +2.17% 至 +9.37%</td></tr>
+  <tr><td><a href="#select">长上下文 Top-K 耗时高</a></td><td>0.35rc1 · 分清候选生成与复用</td><td>128K 的 C2 索引耗时降约 70%</td></tr>
+  <tr><td><a href="#align">命中一样，草稿却常被拒绝</a></td><td>0.35rc1 · Worker 拿到的对齐粒度</td><td>Qwen 输出吞吐 +26.43%</td></tr>
+  <tr><td><a href="#shards">池里有数据，命中却为零</a></td><td>0.35rc1 · 每个块的分片是否齐全</td><td>约 28.8K 输入，TTFT 降约 44%</td></tr>
+  </tbody></table></div>
+  <p>再看一个<a href="#slots">反例</a>。每步少发 11 次内核，吞吐变化却不到 0.4%。</p>
+
+  <h3 id="fusion">01　开关相同，为什么有一组还在单独跑共享专家</h3>
+  <p><a data-pr="22128"></a>　每个 token 既要经过选中的路由专家，也要经过共享专家。A3 这组模型的路由权重是 INT4，共享权重是 INT8。两边都设了 <code>enable_fused_mc2=3</code>，旧实现仍要单独执行共享 MLP。新实现把两套权重和缩放参数分别交给 MegaMoE，在算子内合并两路结果。</p>
+  <p><b>怎么确认真的走到了融合路径？</b> 核对专家并行、<code>enable_shared_expert_dp</code> 和 CANN 算子能否分别描述两套权重，再看这一层权重是否就绪、本次前向是否走 FUSED_MC2。最后在同一个 Decode 步对照独立共享 MLP 的调用。只看启动参数，两组会被判成一样。</p>
+  <details><summary>查看跳过独立计算前的判断</summary>
+<pre><code>shared_experts = getattr(self, "ascend_shared_experts", None)
+return (
+    shared_experts is not None
+    and getattr(shared_experts, "megamoe_shared_weights_ready", False)
+    and not getattr(shared_experts, "_megamoe_shared_fusion_disabled", False)
+    and _EXTRA_CTX.moe_comm_type is MoECommType.FUSED_MC2
+)</code></pre>
+  <small><a data-rev="f76408ca" data-file="vllm_ascend/ops/fused_moe/fused_moe.py#L398-L404">vllm_ascend/ops/fused_moe/fused_moe.py · L398–404</a> · f76408ca · 已裁剪</small></details>
+  <div class="gridtable"><table><thead><tr><th>并发 / 请求数</th><th>D 稳态 token/s</th><th>平均 TPOT</th><th>平均 TTFT</th></tr></thead><tbody>
+  <tr><td>306 / 1224</td><td>9910.08 → 11230.84</td><td>28.90 → 25.03 ms</td><td>1.741 → 1.605 s</td></tr>
+  <tr><td>432 / 1728</td><td>11123.47 → 11441.82</td><td>31.60 → 28.15 ms</td><td>6.714 → 8.844 s</td></tr>
+  </tbody></table></div>
+  <p>原测用两节点 A3，r140 + B106 算子包，基线含 #22207，候选增加 #22128。P 为 DP4/TP1/PCP4，D 为 DP16/TP1，固定 DSpark5，128K 热前缀，输出 1024。基线只跑两轮，候选六轮去掉最高最低。并发 306 时即使对比更快的一轮基线，仍高 5.37%。到 432 时差值 +2.86% 已落进轮间波动，D 侧排队增加，平均首字慢了 2.13 秒。想改善首字体验，先检查排队时间。</p>
+  <details><summary>同一条发布说明里的另一个细节，为什么只能记作省显存？</summary>
+  <p><a data-pr="23642"></a>　A3 上两路消费者都要 (in, out) 的 INT8 NZ 权重。先转 ND 再转回 NZ 会留下两份常驻分配。跳过中间转换后，已有 NZ 权重可以原样返回，缩放参数仍单独打包。可对比两个张量底层存储地址，再核对启动日志里权重与 KV 池的 GiB 变化。</p>
+  <p>上游用 MiniMax-M3.1-Flash 的 A3 1P2D 早期原型测到每颗 D 芯片权重从 19.48 降至 16.48 GiB，KV 池从 33.04 增至 36.04–36.05 GiB。该 PR 最终修订没有重跑 NPU。这组容量数据既不能直接套到 DSV4.1，也不能用来解释上表的 13.33%。</p>
+<pre><code>if not is_int8:
+    # Aclnn-only firmware requires ND for contiguous materialization.
+    weight = torch_npu.npu_format_cast(weight, ACL_FORMAT_FRACTAL_ND)</code></pre>
+  <small><a data-rev="f76408ca" data-file="vllm_ascend/ops/fused_moe/shared_experts.py#L556-L558">vllm_ascend/ops/fused_moe/shared_experts.py · L556–558</a> · f76408ca · 已裁剪</small>
+<pre><code># Already-NZ weights are returned unchanged, sharing the linear's storage.
+weight = torch_npu.npu_format_cast(weight, ACL_FORMAT_FRACTAL_NZ)
+base_scale = linear.weight_scale.data
+scale = base_scale.reshape(-1).to(torch.float32).contiguous().view(torch.int32).to(torch.int64)</code></pre>
+  <small><a data-rev="f76408ca" data-file="vllm_ascend/ops/fused_moe/shared_experts.py#L602-L605">vllm_ascend/ops/fused_moe/shared_experts.py · L602–605</a> · f76408ca · 已裁剪</small>
+  </details>
+
+  <h3 id="tile">02　EPLB 要数的是路由项，按请求数选块会看错</h3>
+  <p><a data-pr="17579"></a>　模型先选逻辑专家，EPLB 再查表找到实际承载它的物理专家。映射内核的输入是 <code>topk_ids[T,K]</code>，工作量是 T × K。举例说，128 行、每行选 8 个专家，共 1024 项。旧版每块 256 项，只产生 4 个 Triton 程序。改成每块 64 项就有 16 个程序可并行。程序数量增加四倍，实际速度还受硬件调度和访存限制。</p>
+  <p>分界点很重要。最多 2048 项用 64，2049–8192 项用 128，再大就用 1024，摊薄大批量的启动和访存准备开销。负载统计则按每块最多 256 个本地专家拆分。复测可让 K 固定为 8，分别喂 256、257、1024、1025 行，检查实际分块、编译预热、映射结果与各专家计数。</p>
+  <details><summary>查看三档分块和计数上限</summary>
+<pre><code>_SMALL_ASSIGNMENT_LIMIT = 2048
+_MEDIUM_ASSIGNMENT_LIMIT = 8192
+_SMALL_TILE = 64
+_MEDIUM_TILE = 128
+_LARGE_TILE = 1024
+_MAX_RECORD_BLOCK_SIZE = 256
+
+
+def _mapping_block_size(numel: int) -&gt; int:
+    # Small tiles distribute decode and small prefills across more cores.
+    # Large tiles amortize launch and memory-access setup in large prefills.
+    if numel &lt;= _SMALL_ASSIGNMENT_LIMIT:
+        return _SMALL_TILE
+    return _MEDIUM_TILE if numel &lt;= _MEDIUM_ASSIGNMENT_LIMIT else _LARGE_TILE</code></pre>
+  <small><a data-rev="f76408ca" data-file="vllm_ascend/ops/triton/eplb.py#L15-L28">vllm_ascend/ops/triton/eplb.py · L15–28</a> · f76408ca · 已裁剪</small></details>
+  <p><b>两个实验分开读。</b> A3 单机 W8A8、DP2/TP8/EP16、FULL Decode 图、异步 EPLB 窗口 200、间隔 300。GSM8K 全集并发 16，预热后各计时一次，输出吞吐 +7.36%，端到端 P95 下降 8.99%，首字 P95 却增加 5.15%。另一次两并发、16384 入 / 1024 出的纯 Decode 剖析里，映射 P50 缩短 74.09%，记录负载反而增加 5.26%，出字间隔 P50 只缩短 1.35%。</p>
+  <p>版本追踪时别重复记账。<a data-pr="23274"></a> 为排查另一模型的图捕获问题曾回退，<a data-pr="23316"></a> 恢复了优化。<a data-file="docs/source/user_guide/release_notes.md#L42" data-rev="f76408ca">0.34.0rc1 发布说明</a>沿用原始测试的 7.36%。</p>
+
+  <h3 id="c2">03　把 C2 的键搬一次，给多块查询共用</h3>
+  <p><a data-pr="25663"></a>　长前缀里，同一个请求的查询行读的是同一批历史页，能看到的末尾位置却各不相同。原先每块查询都要准备分页打分信息。新路径只在打分前把 FP4 键和 E8M0 尺度收集到连续缓冲区，每块查询仍按各行自己的起止位置打分。底层 KV 继续分页，因果边界也得保留。</p>
+  <p>按源码算一遍。32768 行查询，补齐后的键宽 65536，每行 BF16 分数占 128 KiB。1 GiB 上限能容下 8192 行，另一道上限是 4096 行，所以分成 8 块。把 <code>gather_c2_prefill</code> 放在循环外，8 块可以共用一次收集的结果。这里的 1 GiB 限制分数矩阵，另有 128 MiB 限制补齐后的键和尺度。</p>
+  <details><summary>查看收集与分块的先后顺序</summary>
+<pre><code>gathered = gather_c2_prefill(views, positions, metadata, pitch, output.shape[1], lengths)
+if gathered is None:
+    return None
+kv, starts, stops, visible = gathered
+deep_gemm = load_deepgemm()
+tokens, heads, _ = query.shape
+chunk_size = _mqa_chunk_size(tokens, pitch)
+for first in range(0, tokens, chunk_size):
+    chunk = slice(first, min(first + chunk_size, tokens))</code></pre>
+  <small><a data-rev="4ec48886" data-file="vllm_ascend/models/deepseek_v41/indexer.py#L650-L658">vllm_ascend/models/deepseek_v41/indexer.py · L650–658</a> · 4ec48886 · 已裁剪</small></details>
+  <p>在 950DT 的 P 端选择 <code>--sparse-indexer-topk-backend deep_select</code>，这里比较 eager、因果、纯 Prefill。<a data-file="indexer.py#L628-L643">连续缓冲路径</a>要求总查询行数至少 4096、每请求平均至少 512 行，还须通过<a data-file="indexer.py#L695-L710">布局、页表容量等检查</a>。达不到条件时，C2 仍可走分页 MQA。</p>
+  <p><b>为什么 2K 那行最值得看？</b> 两台独立的 8 卡 950DT，单机 DP8/EP8/TP1，vLLM 0.34.0，Engram 在 CPU，强制专家均衡。每请求 131072 入、126976 命中、1 出，只计剩下的 4096 个输入。每配置每机六轮去首轮，取十轮中位数。基线 <code>8eb7f08</code>，候选 <code>06f089c</code>。</p>
+  <div class="gridtable"><table><thead><tr><th>每 rank 预算</th><th>请求数 / rank</th><th>全程未命中 token/s/NPU</th><th>全程增幅</th><th>稳态增幅</th></tr></thead><tbody>
+  <tr><td>2K</td><td>36</td><td>14436 → 15788</td><td>9.37%</td><td>9.24%</td></tr>
+  <tr><td>4K</td><td>36</td><td>21861 → 22819</td><td>4.38%</td><td>3.46%</td></tr>
+  <tr><td>8K</td><td>64</td><td>23638 → 24269</td><td>2.67%</td><td>3.77%</td></tr>
+  <tr><td>16K</td><td>128</td><td>24512 → 25456</td><td>3.85%</td><td>3.83%</td></tr>
+  <tr><td>32K</td><td>256</td><td>24851 → 25390</td><td>2.17%</td><td>4.09%</td></tr>
+  </tbody></table></div>
+  <p>2K 每步预算低于 4096 行门槛，却有最大的相对增幅。这里测到的是整项 MQA + DeepSelect 的效果，不能把 9.37% 归给连续收集。想单独量这一步，在同一预算、同一请求集上保留 DeepSelect，只切换分页和连续打分，按实际进入连续路径的次数分组。另见<a href="#chunk">本地分块扫描</a>，它改变的是预算本身。</p>
+
+  <h3 id="select">04　同一个 C1 算法，复用调度前慢了，复用后才快</h3>
+  <p><a data-pr="24482"></a>　<a href="architecture.html#index">C1 的第一层先挑候选块</a>，后续兼容层只给候选打分。除了复用候选，还可以沿用行信息和打分调度。关键约束是索引键、页表、长度张量都指向相同的存储，token 数也要一致。仅凭形状相同就复用，可能拿另一批请求的页做计算。</p>
+  <details><summary>查看候选生产者和使用者的匹配条件</summary>
+<pre><code>key = (view.data_ptr(), metadata.block_table.data_ptr(), metadata.cache_seq_lens.data_ptr(), tokens)
+sparse_plan = None
+if not produce:
+    state = shared.flashmla_c1_plan
+    if state is None:
+        return None
+    producer_key, sparse_plan = state
+    if producer_key != key:
+        raise RuntimeError("C1 candidate producer and consumers must share the same index K and page table")
+
+# Decode shares the producer's full row table and the first consumer's
+# schedule across layers, including eager steps without a graph plan.</code></pre>
+  <small><a data-rev="4ec48886" data-file="vllm_ascend/models/deepseek_v41/indexer.py#L815-L826">vllm_ascend/models/deepseek_v41/indexer.py · L815–826</a> · 4ec48886 · 已裁剪</small></details>
+  <p>单卡 950DT、预热后的图重放、批量 64、128K 上下文。C2 索引 P50 从 471.87 降到 143.79 µs，已含 MQA 准备。C1 生成候选从 605.03 降至 261.30 µs。更有意思的是 C1 使用候选时的三组对照。</p>
+  <div class="gridtable"><table><thead><tr><th>C1 使用候选的路径</th><th>索引 P50</th><th>相对 QSLI</th></tr></thead><tbody>
+  <tr><td>原 QSLI</td><td>77.35 µs</td><td>基线</td></tr>
+  <tr><td>MQA + 选择，每次重建调度</td><td>90.84 µs</td><td>耗时增加 17.4%</td></tr>
+  <tr><td>MQA + 选择，复用调度</td><td>38.48 µs</td><td>耗时下降 50.3%</td></tr>
+  </tbody></table></div>
+  <p><b>如何验证收益和精度？</b> 查看同一步中构建调度的次数，再比有效长度和 Top-K 集合。上游算子测试集合重合率 98.39%–100%。集成版 <code>29e4a38aa</code> 的 GPQA Diamond 两边各对 546/594，但双方各有 13 个独有正确答案。同分不代表逐题一致。</p>
+  <p>另外的服务实验使用 8P + 8D，P 保持不变，D 从 auto 切到 deep_select。64 并发，4096 入 / 512 出，三轮取后两轮。稳态输出 5186.4 → 5508.1 token/s（+6.2%），TPOT P95 7.003 → 6.848 ms，TTFT P95 3023.5 → 3328.6 ms。这组输入长度只有 4K，不能把前面的 128K 算子降幅直接乘到服务上。</p>
+
+  <h3 id="align">05　命中 token 数相同，为什么草稿接受率差了近 35 个百分点</h3>
+  <p><a data-pr="24560"></a>　Qwen3.5-35B-A3B 的一个排查例子。调度器算出了最终的哈希块大小和缓存命中对齐粒度，Worker 却沿用旧值。调度器认为可以接着生成的位置，和 Worker 给 MTP 草稿、GDN 循环状态检查点准备元数据时采用的边界就会错开。修复只需在初始化缓存和注意力元数据前同步两个字段。</p>
+  <details><summary>查看这两行同步代码</summary>
+<pre><code>self.cache_config.hash_block_size = kv_cache_config.hash_block_size
+self.cache_config.cache_hit_alignment_tokens = kv_cache_config.cache_hit_alignment_tokens</code></pre>
+  <small><a data-rev="4ec48886" data-file="vllm_ascend/worker/worker.py#L1515-L1516">vllm_ascend/worker/worker.py · L1515–1516</a> · 4ec48886 · 已裁剪</small></details>
+  <p>A3 两颗芯片、r210、BF16、PD 混部、MTP3、PMU128、内部 GDN 检查点。两边都有 #24228 首个提交，控制组单独去掉上面的同步。每组预热后 200 条请求，并发 50，1800 入 / 25 出，每条都命中 1152 个 token。</p>
+  <p>接受数 / 草稿数从 47.77% 到 82.66%（+34.89 个百分点），TPOT P95 从 278.3 降至 184.6 ms。每组共输出 5000 token，全程从 22.35 缩短到 17.68 秒，报告吞吐从 223.74 提高到 282.88 token/s。代价是首字 P95 从 2513.2 增至 2783.1 ms。</p>
+  <p><b>排查顺序</b>　保留同一批热请求，逐请求比命中长度，再在引擎分配完成和 Worker 初始化入口各记一次这两个字段。最后按请求对齐首个草稿位置、检查点位置和接受长度。只看命中率会错过这个问题。该 A/B 不能推导 DSV4.1 的 DSpark 增幅。</p>
+
+  <h3 id="shards">06　池里一直在写，为什么外部命中还是零</h3>
+  <p><a data-pr="24102"></a>　PCP 和 DCP 叠加时，一个逻辑块拆成多个 DCP 分片。原先轮到某个 PCP rank 写，它只握有一个分片。查询必须凑齐所有分片才承认命中。即使存储端的键数不停增加，第一个块也可能永远凑不齐。让所有副本都写，还会有两个写者同时判断“键不存在”，重复上报。</p>
+  <p>以 TP2、PCP4、DCP4 且 TP 间 KV 完全复制为例。8 个位置分为 2 个副本组，每组都有完整的 4 个分片。各组轮流负责逻辑块，轮值组的 4 个成员各自写一个分片。这样每个块有 4 个不同的键，每个键只有一个写者。源码还检查 <code>not align_state</code> 和 <code>put_step == tp_size</code>，其他布局不能照套。</p>
+  <details><summary>查看轮值组数和本组编号</summary>
+<pre><code>if not align_state and put_step == tp_size:
+    assert (tp_size * pcp_size) % dcp_size == 0, (
+        f"dcp_size={dcp_size} must divide tp_size*pcp_size={tp_size * pcp_size}"
+    )
+    groups = (tp_size * pcp_size) // dcp_size
+    my_group = (tp_rank * pcp_size + pcp_rank) // dcp_size
+    return my_group, groups, groups
+return 0, 1, 1</code></pre>
+  <small><a data-rev="4ec48886" data-file="vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/kv_transfer.py#L99-L106">vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/kv_transfer.py · L99–106</a> · 4ec48886 · 已裁剪</small></details>
+  <p><a data-file="docs/source/user_guide/release_notes.md#L94">0.35.0rc1 发布说明</a>记录约 28.8K 输入的 TTFT 从 1.123 降至 0.627 秒。另看 PR 的冷、热对照，8 × 910B2、DeepSeek-V2-Lite、TP2/PCP2/DCP2、Memcache，约 59K 输入的平均首字为冷 3.742 秒、热 1.480 秒，热请求每次外部加载 59136 个 token。这组差距包含前缀复用，不能记为同热度下的版本增益。</p>
+  <p><b>怎么排除本地缓存干扰？</b> 先写长前缀，再并发写入，清空本地前缀缓存后重读。核对 <code>vllm_cached=0</code>、<code>kvpool_cached</code> 为正，逐块检查分片集合和发布者。该布局的并发回归中，1556 次 CPU BlockStored 报告对应 1556 个不同块，6 次重读各命中 27648 个 token。</p>
+
+  <h3 id="slots">反例　每步少发 11 次内核，服务吞吐几乎不动</h3>
+  <p><a data-pr="25662"></a>　DSV4.1 的多个 KV 组都要从 token 位置算页号、页内行号和展平槽位。MRV2 FULL Decode 重放时，具有相同位置与请求起点、页大小、压缩比等条件的组可以合批。每组仍写自己的输出。捕图中或输出有重叠风险时，必须保留原来的逐组顺序。</p>
+  <details><summary>查看合批前的回退条件</summary>
+<pre><code>def flush_packed_cache_slot_mappings(entries: list[PackedSlotGroup]) -&gt; None:
+    """Publish deferred cache addresses before the first dependent metadata kernel."""
+    # Grouping can reorder writes even across different dispatch buckets.
+    if len(entries) &lt; 2 or torch.npu.is_current_stream_capturing() or _outputs_may_overlap(entries):
+        for _, job in entries:
+            job.run()
+        entries.clear()
+        return</code></pre>
+  <small><a data-rev="4ec48886" data-file="vllm_ascend/ops/triton/packed_cache_slot_mapping.py#L244-L251">vllm_ascend/ops/triton/packed_cache_slot_mapping.py · L244–251</a> · 4ec48886 · 已裁剪</small></details>
+  <p>950DT 独立 D 端 DP16/EP16，128K 合成输入、1024 输出、DSpark 3 个草稿。每 rank 批量 128 时，启动次数 13 → 2，映射耗时 122.619 → 26.441 µs，一步省 96.178 µs。批量 256 时省 127.853 µs。<a data-file="docs/source/user_guide/release_notes.md#L46">两组开启 profiling 的端到端吞吐变化都小于 0.4%</a>。</p>
+  <p>做个量级估算。假设一步 20 ms，且 96.178 µs 全落在串行关键路径，步时也只少约 0.48%。这里的 20 ms 是教学假设。判断是否值得继续优化，要在同一次采样中看整步时间和重叠，再关闭采样复测。正确性先逐位比对 INT32 坐标和 INT64 槽位，尤其检查压缩边界和补齐行。</p>
+  <aside>继续读本地实测　<a href="#local-ab">八次预热成功，怎么仍漏了一张卡</a>　·　<a href="#chunk">把 4K 调到 8K，哪一组真正受益</a>　·　<a href="#published">页描述符传输从 268 次降到 0</a></aside>
+
+  <h2 id="published">五、社区发布数据能回答什么</h2>
+  <p>以下三组来自 <a href="https://github.com/vllm-project/vllm-ascend/blob/4ec488863837a0b4562a6217c302c3fa96652d9f/docs/source/user_guide/release_notes.md">v0.35.0rc1 发布说明</a>。每组的分母都不同。</p>
+  <h3>01　首字变快，省掉了什么</h3>
+  <p><a data-pr="25405"></a>　在 950DT、131072 输入、并发 64、约 90% 前缀命中下，页描述符从主机传到设备的次数从 268 降到 0。热请求要算的新 token 很少，但描述历史页的工作仍然存在。消除这些小传输，就能减少关键路径上的固定开销。关闭采样分析后，TTFT P95 从 7.294 s 降到 5.601 s，减少 1.693 s，约 23.2%。这里的 0 仅指这类描述符传输。</p>
+  <h3>02　算子快了约 33 倍，服务快了多少</h3>
+  <p><a data-pr="26090"></a>　在 9 个请求、32768 行 query 上，复用偏移量后单个内核从 2051.76 降到 62.72 µs，每次节省约 1.99 ms。另一组 8 × 950DT、并发 512 的整轮吞吐增加 1.68%。要解释两者的关系，需在同一负载中统计调用次数、与通信重叠的时间、其余算子耗时。直接用这两个数字反推耗时占比会混用两组负载。</p>
+  <h3>03　扩大批量和更换后端要分开测</h3>
+  <p><a data-pr="25709"></a> <a data-pr="26085"></a> <a data-pr="26146"></a>　POD 的 W4A4 <code>deep_gemm_mega_moe_opt</code>，8 节点 DP64 EP64，打开 <code>local_decode_benchmark</code>，虚拟 131K 预填充，DSpark 合成接受长度 3.25。每个 rank 的批量从 8 增至 256，单卡吞吐从 2507.60 增至 11163.37 token/s。这条曲线说明批量如何影响吞吐。验证后端本身要固定批量、路由、量化格式和接受长度，只切换后端。</p>
+
+  <h2 id="scan">六、交互式复算：DSV4.1 Flash 650E 双机压测扫描</h2>
+  <p>2026-12-23 本地双机记录节选。650E / 950DT，1P1D，P 和 D 各 8 卡，DP8 EP8，HBM Engram。模型为 1214 快照，使用带补丁的 0.35.0rc-p2-28c。P 的批 token 上限 10240，D 用 W4A4 opt、图档 92、接受长度 3.51，两端启用 EPLB。P、端到端和池化按均匀间隔发请求，纯 D 的 RR=0 表示不按固定间隔限流。</p>
+  <div class="demo">
+  <div class="controls"><label>计算窗口<select id="windowMode"><option value="stable">稳态完成数 ÷ 稳态秒数</option><option value="total">总请求数 ÷ 全程秒数</option></select></label>
+  <label>TPOT 上限（ms）<input id="limit" type="number" step="0.1" value="20" min="0"></label></div>
+  <p>固定平均 TTFT 上限为 16K 输入 4000 ms、128K 输入 10000 ms。纯 P 只判首字。切换窗口只改 QPS，时延沿用原记录的均值。点击行首名称查看算式。</p>
+  <div class="gridtable"><table><thead><tr><th>场景 / 输入</th><th>并发</th><th>RR</th><th>TTFT ms</th><th>TPOT ms</th><th>QPS</th><th>达标</th></tr></thead><tbody id="bench"></tbody></table></div>
+  <output id="math"></output></div>
+  <p><b>为什么主表选 700，扫描却有 720？</b>　16K 纯 D 的 700 用来对齐前次报告，稳态 40.9160 QPS。720 在这轮测到 43.8343 QPS，也满足 20 ms。两点的并发不同，不能把差额记在某一项优化上。</p>
+  <p><b>为什么多跑一阵就不达标？</b>　128K 纯 D 固定并发 700，总数从 2800 增至 7000，平均 TPOT 从 19.99521 变到 20.137914 ms，跨过门槛。显示两位小数会把第一组看成恰好 20。判断要用原值，复测还要对齐运行时长和稳态取样区间。128K 纯 P 也曾在并发 112、RR 14.6 的 672 条请求里得到 14.7654 QPS，但稳态只有约 2.98 秒、44 条完成，证据比表中约 58 秒的窗口弱。</p>
+  <p><b>为什么池化首字反而慢？</b>　对比最后两行，128K 输入、1024 输出、并发 176、RR 13.8。池化场景通过 MultiConnector 组合 MooncakeV2 与 AscendStore，DRAM 320 GiB、SSD 160 GiB，128 个前缀，重复比例 90%。重复比例不能代替实际命中率。首字多约 1.93 s，逐字却少约 0.59 ms。下一轮要按请求拆出命中层级、读回字节、重放行数与排队时长，才能区分存储代价和调度变化。</p>
+  <aside>来源为本地《去 debug 与纯 P 均匀 RR 全量重测》的双机扫描明细与汇总报告。这里只保留九个复算点，时长按展示精度取整。内部日志、模型和环境未随站点分发，能复算表中数值，无法凭此独立复现实验。</aside>
+
+  <h2 id="local-ab">七、同一个版本，为什么测出不同结果</h2>
+  <p>2026-11-24 的双机 DP8 对照固定了插件 <code>c12397a0</code>、Core <code>4ba787ec</code>、CANN 9.3.0。P、D 各 8 张 950DT，TP1、EP8、PCP1，P 每步预算 16384。输入约 128K，单前缀重复约 90%，输出 1024，并发 100，共 400 条。下文吞吐按整套服务的输出 token/s 计算。各候选只替换 P 端，分轮对照，收益不能相加。</p>
+  <h3>先问八张卡是否真的都热了</h3>
+  <p>两轮原版的 P 前缀命中率为 89.25% 和 89.70%，平均 TPOT 都是 7.4 ms，稳态吞吐却从 5999.55 降到 4052.42。第二轮刚重启，八个预热请求都成功，实际只覆盖七个 rank。一张卡的预热前缀仅 11 个 token，另一张收到两条 117993 token 的请求。平均 TTFT 从 8871 增至 14767.5 ms。</p>
+  <p>总命中率会淹没单卡冷启动。复测先按 rank 取预热前后计数器差值，再固定输入文件、核对 D 本地与外部命中。两次启动状态也有差异，不能把全部差额归到漏热的一张卡。</p>
+  <h3>三个局部改进，三种判断方法</h3>
+  <p><b>专家均衡</b>　160 次调用中有 142 次，最晚算完专家矩阵乘法的卡也最晚进入 Combine。用 STAIR 重新摆放专家、保持零冗余后，跨卡进入 Combine 的时间差 P90 从 18.882 缩至 3.774 ms。退出时间差 P90 从 79.0 变到 84.8 µs。卡在入口处等得少了，但迁移提交后第二轮的整网稳态吞吐只有基线的 99.56%。要分开记录迁移期与稳定期，并控制 D 的缓存来源。</p>
+  <p><b>MXFP4 分块</b>　16K 小算子加速 4.55 倍。整网候选为 6491.94 token/s，介于两轮原版之间。按一轮原版算会得出回退，换另一轮则变成提升。下一步应交替跑原版与候选，按命中构成分组，估计重复运行的波动。</p>
+  <p><b>Engram 查表去重</b>　先在本地分片合并重复行，只读一次 FP8 权重和尺度，反量化后按原顺序展开。P 端 16384 行的两层查表区间中位数从 108.390 降至 2.305 ms，分别取八卡上的 28 和 39 个窗口。跟踪整轮时出现了另一组数字。</p>
+  <div class="gridtable"><table><thead><tr><th>服务指标</th><th>原版 A5</th><th>去重 C1</th><th>变化</th></tr></thead><tbody>
+  <tr><td>P 排队均值</td><td>2158.881 ms</td><td>2532.841 ms</td><td>+373.960 ms</td></tr>
+  <tr><td>P 预填充均值</td><td>3871.777 ms</td><td>3768.226 ms</td><td>−103.551 ms</td></tr>
+  <tr><td>P 首字均值</td><td>7046.445 ms</td><td>7651.789 ms</td><td>+605.344 ms</td></tr>
+  <tr><td>整网稳态输出</td><td>6353.78 token/s</td><td>6147.38 token/s</td><td>−3.25%</td></tr>
+  </tbody></table></div>
+  <p>排队和预填充只解释了 270.409 ms，尚余 334.935 ms。首字从 API 收到请求开始，排队从进入 EngineCore 开始，两者计时起点不同。聚合均值无法把剩余时间分给 API 或进程间通信，也不能证明去重引起排队。要继续定位，需要同一请求在各边界的时间戳。</p>
+  <small>来源为《DeepSeek V4.1 两机 DP8 性能对照》的预热、STAIR、MXFP4 和 Engram 对照记录。A5、C1 是轮次名。这里的去重与跨进程共享 Engram 表是不同优化。</small>
+
+  <h2 id="chunk">八、Prefill 分块越大越好吗</h2>
+  <p>2026-12-16 的纯 P 扫描固定 8 张 950DT，DP8、TP1、EP8，eager，并发 100。单请求输入 131072 个 token，复用 117888 个，还要计算 13184 个。每轮 160 条，取完成进度 25% 到 75% 的吞吐，汇总三轮。行内比较同一套环境下的分块大小。</p>
+  <div class="gridtable"><table><thead><tr><th>稳态 QPS</th><th>4096</th><th>8192</th><th>16384</th><th>32768</th></tr></thead><tbody>
+  <tr><td>Fused MC2，关闭 EPLB</td><td>7.184</td><td>6.979</td><td>6.792</td><td>超缓冲上限</td></tr>
+  <tr><td>DeepGEMM，动态 EPLB R16</td><td>10.952</td><td>13.263</td><td>13.311</td><td>13.551</td></tr>
+  </tbody></table></div>
+  <p><b>第一行为什么下降</b>　从 4096 增至 16384，最慢卡每层 MegaMoE 多用 6911 µs。按八卡记录拆开，3597 µs 来自最慢卡和平均卡的计算差扩大，2029 µs 来自最慢卡通信与同步，1285 µs 来自平均计算量增大。只看平均计算会漏掉超过八成的增量。</p>
+  <p><b>第二行怎么选</b>　8192 已取得从 4096 到 32768 总增量的约 89%。继续放大到 32768，只多 0.288 QPS，可用 KV 从 28.88 降至 19.93 GiB。扣除首轮编译和尾段重排离群轮后，平均 TTFT 从 5708 增至 6110 ms。在这套环境里，兼顾首字和容量可先测 8192。</p>
+  <small>来源为《纯 P Prefill chunk_size 性能曲线与 EPLB / Profiling 拆解》。两行分别为 r306 / P253 单进程 DP8 与 r207+opt-p17 / P257 八进程直连，均使用 CPU-UVA Engram。实现、进程拓扑、最大长度均有不同。要单独量 EPLB，可在同一构建上交叉测试 4096、8192 和开、关两种状态，待专家布局稳定后再计时。</small>
+
+  <h2 id="step">九、36.4781 ms 能直接和 20 ms 比吗</h2>
+  <p>12 月 19 日另一轮 650E 纯 D 实验，vLLM 0.35.0、插件 14f5436939、CANN 9.3.0.P253。DP16 EP16、16 个端口各 BS64、1024 请求成功，971 个稳态步对齐后每步 36.4781 ms。强制路由、EPLB、3 个草稿全接受，前缀在本地 HBM，排除了外部传输。</p>
+  <p>这里测的是一次批次迭代。TPOT 按客户端首字之后的时间除以后续输出 token 数。一次迭代可以产出多个 token，还会有排队、流式返回和不同请求提前结束的影响。先对齐每步实际产出，再看客户端时间戳。仅凭单步数字无法判定服务达标。</p>
+
+  <h2 id="sparse">十、反例研究 · HiSparse 与 PCP</h2>
+  <p>2026-11-24 上板记录，GLM-5.3 FP8，A5，插件 0226c2a8，TP4 PCP2。8 个 worker 的 PA_BSND 页均为 128 × 656 = 83968 字节，步长 419840 字节，恰好 5 页，余数 0。它排除了这组配置的步长错位。后续 <a href="../prs/pr-22716/index.html">16 行子页改造</a> 要重新检查粒度与填充。</p>
+  <p>24K 输入、4K 输出、并发 8，关闭 → 开启 HiSparse 后，吞吐 455.06 → 411 token/s（−9.68%），TPOT 13.5 → 14.7 ms，TTFT 15.954 → 18.842 s。对齐正确仍有换入成本。32K / 8K 并发 16 的开启组为 585.14 token/s，缺同条件关闭组。不能跨长度、跨并发宣布反转。</p>
+  <p>沿着 <a href="../prs/pr-21892/index.html">PCP × HiSparse</a> → <a href="../prs/topics/hisparse-pcp.html">缓存搬运与并行时序</a> → <a href="../prs/pr-23855/index.html">V4.1 动态 SWA</a> 复习。复现实验时固定输入分布、采样与并发，先核对结果一致性，再记下换入字节、等待时间、峰值 HBM 和达标吞吐。</p>
+
+  <div class="cross-banner">
+    <span><b>下一步去哪？</b> 想把这里的定位思路复用到其他新模型，或回查每项机制的 PR 与版本归属：</span>
+    <div class="cross-links">
+      <a class="pill-link" href="../methodology/index.html">通用优化方法论 (6 图) →</a>
+      <a class="pill-link" href="../methodology/planner.html">交互式分诊与任务生成 →</a>
+      <a class="pill-link" href="mechanisms.html">87 组机制与审计台账 →</a>
+      <a class="pill-link" href="../prs/index.html">个人 PR 实战拆解馆 →</a>
+    </div>
+  </div>
+</main>
+<script src="../data/versions.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="dsv41/tuning.html"></script>
+</body>
+</html>

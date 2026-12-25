@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="660" viewBox="0 0 960 660" role="img" aria-labelledby="ttl desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title id="ttl">DSV4.1 热前缀首字慢，先把卡给谁？</title><desc id="desc">三个小组并行分析同一份请求时间线。按实际阻塞点选择一项上卡验证。</desc>
+<defs>
+<marker id="head658498" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#658498"/></marker>
+<marker id="head006B61" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#006B61"/></marker>
+<marker id="headA44A15" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#A44A15"/></marker>
+<marker id="head225BA6" markerWidth="11" markerHeight="11" refX="10" refY="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L11 5.5 L0 11 Z" fill="#225BA6"/></marker>
+</defs>
+<rect x="0" y="0" width="960" height="660" rx="18" fill="#F7FAFB" stroke="none" stroke-width="1.5"/>
+<rect x="28" y="23" width="55" height="42" rx="10" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="55" y="52" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">04</text>
+<text x="100" y="55" font-size="29" font-weight="700" fill="#132F45" text-anchor="start">DSV4.1 热前缀首字慢，先把卡给谁？</text>
+<path d="M28 83 L932 83" stroke="#D3E1E8" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="113" y="106" width="734" height="77" rx="13" fill="#12394C" stroke="none" stroke-width="1.5"/>
+<text x="480.0" y="138.5" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">服务组对齐同一批慢请求</text>
+<text x="480.0" y="166.5" font-size="18" font-weight="400" fill="#E3F4FF" text-anchor="middle">核对到达、排队、实际命中、首个输出以及 P / D 两端积压</text>
+<path d="M480 184 L480 210" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M172 210 L788 210" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M172 210 L172 235" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<path d="M480 210 L480 235" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<path d="M788 210 L788 235" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="28" y="238" width="288" height="82" rx="13" fill="#DCF4EC" stroke="none" stroke-width="1.5"/>
+<text x="172.0" y="273.0" font-size="22" font-weight="700" fill="#006B61" text-anchor="middle">缓存组</text>
+<text x="172.0" y="301.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">检查 P 端可用页</text>
+<path d="M172 321 L172 347" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="28" y="350" width="288" height="83" rx="13" fill="#FFFFFF" stroke="#D2E0E6" stroke-width="1.5"/>
+<text x="172.0" y="385.5" font-size="20" font-weight="700" fill="#132F45" text-anchor="middle">前缀种类增加后</text>
+<text x="172.0" y="413.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">驱逐和重算同步增加</text>
+<path d="M172 434 L172 470" stroke="#006B61" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head006B61)"/>
+<rect x="28" y="473" width="288" height="80" rx="13" fill="#DCF4EC" stroke="none" stroke-width="1.5"/>
+<text x="172.0" y="507.0" font-size="21" font-weight="700" fill="#006B61" text-anchor="middle">只改 P 端资源</text>
+<text x="172.0" y="535.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">D 端保持原配置</text>
+<text x="172" y="584" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">命中稳定就查取回与重放</text>
+<rect x="336" y="238" width="288" height="82" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="480.0" y="273.0" font-size="22" font-weight="700" fill="#225BA6" text-anchor="middle">数据通路组</text>
+<text x="480.0" y="301.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">追踪第一次读页</text>
+<path d="M480 321 L480 347" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="336" y="350" width="288" height="83" rx="13" fill="#FFFFFF" stroke="#D2E0E6" stroke-width="1.5"/>
+<text x="480.0" y="385.5" font-size="20" font-weight="700" fill="#132F45" text-anchor="middle">命中稳定，但小拷贝</text>
+<text x="480.0" y="413.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">挡住了下一次消费</text>
+<path d="M480 434 L480 470" stroke="#225BA6" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head225BA6)"/>
+<rect x="336" y="473" width="288" height="80" rx="13" fill="#E6F0FE" stroke="none" stroke-width="1.5"/>
+<text x="480.0" y="507.0" font-size="21" font-weight="700" fill="#225BA6" text-anchor="middle">先试合并小拷贝</text>
+<text x="480.0" y="535.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">比较首读等待与首字时延</text>
+<text x="480" y="584" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">没有这条路径就停</text>
+<rect x="644" y="238" width="288" height="82" rx="13" fill="#FFF0DB" stroke="none" stroke-width="1.5"/>
+<text x="788.0" y="273.0" font-size="22" font-weight="700" fill="#A44A15" text-anchor="middle">解码组</text>
+<text x="788.0" y="301.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">查 D 端反压</text>
+<path d="M788 321 L788 347" stroke="#658498" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#head658498)"/>
+<rect x="644" y="350" width="288" height="83" rx="13" fill="#FFFFFF" stroke="#D2E0E6" stroke-width="1.5"/>
+<text x="788.0" y="385.5" font-size="20" font-weight="700" fill="#132F45" text-anchor="middle">D 端先积压，随后</text>
+<text x="788.0" y="413.5" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">P 端等不到资源</text>
+<path d="M788 434 L788 470" stroke="#A44A15" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#headA44A15)"/>
+<rect x="644" y="473" width="288" height="80" rx="13" fill="#FFF0DB" stroke="none" stroke-width="1.5"/>
+<text x="788.0" y="507.0" font-size="21" font-weight="700" fill="#A44A15" text-anchor="middle">先查 D 端批次</text>
+<text x="788.0" y="535.0" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">分开量步耗时和有效产出</text>
+<text x="788" y="584" font-size="18" font-weight="400" fill="#455F72" text-anchor="middle">不影响首字就留给逐字优化</text>
+<text x="480" y="635" font-size="20" font-weight="700" fill="#132F45" text-anchor="middle">三组并行查证，共用设备一次只改一项。都没证据时，回到请求时间线。</text>
+</svg>

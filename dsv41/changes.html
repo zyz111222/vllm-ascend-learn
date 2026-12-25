@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>上游提交检索 (8,436) · vLLM-Ascend 学习站</title>
+  <link rel="stylesheet" href="../shared/site-shell.css">
+  <link rel="stylesheet" href="../shared/atlas.css">
+</head>
+<body id="top" class="vs-has-shell">
+<main class="container study">
+  <nav class="subnav" aria-label="DeepSeek-V4.1 专题导航">
+    <a href="index.html">专题全景</a>
+    <a href="architecture.html">架构与源码精读</a>
+    <a href="versions.html">版本对照 (24 快照)</a>
+    <a href="mechanisms.html">87 组机制与审计台账</a>
+    <a href="changes.html" aria-current="page">上游提交检索 (8,436)</a>
+    <a href="tuning.html">调优实战与 Roofline</a>
+  </nav>
+
+  <header class="hero-panel">
+    <small>专题 04 / 05 · 上游 main f6965d01 第一父链全量 8,436 条提交 · 2026-12-24</small>
+    <h1>上游提交检索</h1>
+    <p>从线上问题直接追到上游改动：离线秒搜建仓至今的 8,436 条主线提交，按标题分类或快捷主题一键过滤。</p>
+  </header>
+
+  <p>数据从 <a href="https://github.com/vllm-project/vllm-ascend/commits/f6965d011d760900cc0a795fae60ffa9388f2610/">上游 main · f6965d01</a> 沿第一父提交回溯至建仓，收录全部 8,436 条记录，包含各位贡献者的改动。按主线顺序从新到旧排列，日期取作者日期。点击标题读 GitHub commit diff，点击 PR 编号看评审讨论。</p>
+
+  <h2 id="lookup">按关键词查主线</h2>
+  <div class="demo">
+    <div class="controls">
+      <label>按标题、作者、PR 或提交哈希检索<input id="query" type="search" placeholder="例如　DSV41、#22716、MC2"></label>
+      <label>标题分类<select id="kind">
+        <option value="">全部类型</option>
+        <option>特性</option>
+        <option>修复</option>
+        <option>性能</option>
+        <option>文档</option>
+        <option>测试</option>
+        <option>其他</option>
+      </select></label>
+      <button id="clear">重置</button>
+    </div>
+    <div id="chips" class="controls"></div>
+    <small>空格分隔多个关键词，全部匹配。<code>DSV41</code> 自动合并 DeepSeek-V4.1 等常见拼写；<code>TP/EP/PP/DP/SP</code> 采用独立词界匹配，不会误撞 MTP。分类取标题标签，未标注的提交也保留；漏掉的改动可换算子或子系统名检索，或转至 <a href="mechanisms.html#audit">9,521 提交跨分支审计台账</a> 核查。</small>
+  </div>
+
+  <div class="controls">
+    <output id="hits"></output>
+    <button id="prev">上一页</button>
+    <button id="next">下一页</button>
+  </div>
+  <div id="results"></div>
+
+  <h2 id="trace">读一条跨团队的特性演进线：HiSparse 如何走到长前缀服务？</h2>
+  <p>先解决“由谁算”，再解决“从哪取”和“取多少”：</p>
+  <ol>
+    <li><a data-pr="21892"></a> — PCP 下按请求切分 Decode 工作，检查重排后请求与缓存槽位的对应关系。<a href="../prs/pr-21892/index.html">看分片推演 →</a></li>
+    <li><a data-pr="23422"></a> — 串起 AscendStore 池化与 PCP。远端前缀命中后，页要落到正确的分片，比较读回时间与省下的重算时间。</li>
+    <li><a data-pr="22716"></a> — 16 行 <code>PA_BSND</code> 子页与统一的分段预填充，把 PCP 补齐行也纳入寻址检查。<a href="../prs/pr-22716/index.html">看内存布局 →</a></li>
+    <li><a data-pr="27370"></a> — Qwen3.8-Flash-Next 的拉取和逐层推送支持两端不同 TP，检查每个 rank 收到的头、页和层；<a data-pr="27003"></a> 则扩展 A5 驻留查询到 14,336 个热槽和非二次幂哈希表，两者解决不同问题。</li>
+  </ol>
+
+  <aside>以上编号均可在上方直接命中。另有 <a href="../prs/pr-23855/index.html">动态 SWA (#23855)</a>、<a href="../prs/pr-22872/index.html">W4A8MXFP 与 PCP4 (#22872)</a>、<a href="../prs/pr-23346/index.html">多流与索引器 (#23346)</a> 三篇原站深拆笔记，采集时主线标题尚未命中对应编号。未命中不能证明代码从未落地；本页不收未合入 PR、仅在旁支的提交及合并内部的全部子提交，也不代表已发布或默认开启。</aside>
+</main>
+<script src="../data/historyRows.js"></script>
+<script src="../shared/atlas.js"></script>
+<script src="../shared/site-shell.js" data-root="../" data-page="dsv41/changes.html"></script>
+</body>
+</html>

@@ -46,10 +46,10 @@
       max-width: 780px;
     }
 
-    /* 3 Compact Horizontal Role Starters */
+    /* 4 Compact Horizontal Role Starters */
     .role-strip {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
     }
     .role-card {
@@ -209,6 +209,7 @@
     .map-ch-dot.violet { background: var(--violet); }
     .map-ch-dot.amber { background: var(--amber); }
     .map-ch-dot.emerald { background: var(--emerald); }
+    .map-ch-dot.teal { background: #0f766e; }
     .map-ch-sub {
       font-size: 13px;
       color: var(--muted);
@@ -255,6 +256,8 @@
     }
     .core-card.tone-violet { border-left-color: var(--violet); }
     .core-card.tone-amber { border-left-color: var(--amber); }
+    .core-card.tone-teal { border-left-color: #0f766e; }
+    .core-card.tone-emerald { border-left-color: var(--emerald); }
     .core-card:hover {
       border-color: var(--blue);
       box-shadow: var(--shadow);
@@ -278,6 +281,8 @@
     }
     .core-card.tone-violet .core-code { color: var(--violet); background: var(--violet-soft); }
     .core-card.tone-amber .core-code { color: var(--amber-deep); background: var(--amber-soft); }
+    .core-card.tone-teal .core-code { color: #0f766e; background: #f0fdfa; }
+    .core-card.tone-emerald .core-code { color: var(--emerald); background: var(--emerald-soft); }
     .core-tag {
       font-size: 11.5px;
       color: var(--muted);
@@ -434,6 +439,9 @@
     }
     .portal-footer strong { color: var(--ink-2); }
 
+    @media (max-width: 1120px) {
+      .role-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
     @media (max-width: 980px) {
       .portal-shell { padding: 18px 14px 56px; }
       .portal-hero { padding: 22px 20px; }
@@ -452,36 +460,46 @@
 <body id="top" class="vs-has-shell vs-page-home">
   <main class="portal-shell">
     <!-- ================================================================
-         PART 1: COMPACT HERO + 3 ROLE QUICK-STARTS
+         PART 1: COMPACT HERO + 4 ROLE QUICK-STARTS
          ================================================================ -->
     <section class="portal-hero" id="portal-hero">
-      <div class="portal-eyebrow">vLLM-Ascend 源码实证图解 · origin/main (5f81808e1) · 100% 离线可用</div>
+      <div class="portal-eyebrow">vLLM-Ascend 源码实证图解 · 基础篇 5f81808e1 · 特性指南 b2a5e624 · DSV4.1 审计 f6965d01 · 100% 离线阅读</div>
       <h1>vLLM-Ascend 全景图解与实战学习站</h1>
       <p class="portal-hero-sub">
-        用大白话、交互动图与真实 Atlas A5 PR 拆透昇腾大模型推理引擎：涵盖 <strong>6 大核心模块精讲</strong>、<strong>14 章底层交互百科</strong>与 <strong>5 篇实战 PR + 3 篇专题</strong>。
+        用第一性原理、交互动图、社区全景台账与 Atlas A5 / 650E 真实工程实测拆透昇腾大模型推理引擎：共 <strong>39 篇</strong>，覆盖 <strong>6 大核心模块 + 14 章底层 Wiki + 41 篇特性指南</strong>、<strong>DeepSeek-V4.1 全景专题（6 篇）</strong>、<strong>新模型优化方法论（6 图 + 工作台）</strong>与 <strong>个人实战 PR 馆（5 精解 + 历史履历 + 3 专题）</strong>。
       </p>
 
+      <p class="portal-hero-sub">
+        <strong>专题直达</strong>　<a href="dsv41/index.html">DSV4.1 全景</a>　·　<a href="dsv41/architecture.html">架构与 128K 请求走读</a>　·　<a href="dsv41/tuning.html">650E 调优与 28 核 Roofline</a>　·　<a href="dsv41/mechanisms.html#catalog">87 组机制与 9,521 提交</a>　·　<a href="methodology/index.html">新模型方法论 (6 图)</a>　·　<a href="methodology/planner.html#plan">交互式任务生成器</a>　·　<a href="guides/index.html">41 篇特性指南</a>
+      </p>
       <div class="role-strip" aria-label="按角色一键起步">
         <a class="role-card" href="modules/scheduling.html">
           <div class="role-card-top">
-            <span class="role-label">新手通览 · 搭全局框架</span>
+            <span class="role-label">新手框架通览</span>
             <span class="role-go">从 1.1 起步 →</span>
           </div>
-          <span class="role-desc">先看下方 1 Token 交互动图，再顺读调度 → 图与多流 → 并行量化 → 算子 6 篇精讲。</span>
+          <span class="role-desc">先看 1 Token 交互动图，再顺读调度 → 图与多流 → 并行量化 → 算子 6 篇精讲与 14 章 Wiki。</span>
         </a>
-        <a class="role-card" href="modules/features-graph-stream.html">
+        <a class="role-card" href="dsv41/index.html">
           <div class="role-card-top">
-            <span class="role-label">性能调优 · 吞吐与时延</span>
-            <span class="role-go">看图与多流 →</span>
+            <span class="role-label">DeepSeek-V4.1 全景</span>
+            <span class="role-go">进 DSV4.1 →</span>
           </div>
-          <span class="role-desc">主攻 ACLGraph、多流重叠、FusedMoE 通算边界与 PR #23346 小批门控避坑。</span>
+          <span class="role-desc">社区 24 快照 / 87 组机制 / 8,436 提交，叠加个人 650E v0.35.0rc 实测与 28 核 0.8× Roofline。</span>
+        </a>
+        <a class="role-card" href="methodology/index.html">
+          <div class="role-card-top">
+            <span class="role-label">新模型优化方法论</span>
+            <span class="role-go">看 6 张图 →</span>
+          </div>
+          <span class="role-desc">从慢请求定位、七类优化分工、保守人日排序到对抗审查，配离线交互任务单生成器。</span>
         </a>
         <a class="role-card" href="prs/index.html">
           <div class="role-card-top">
-            <span class="role-label">算子源码 · PR 实战</span>
+            <span class="role-label">个人 PR 与底层实战</span>
             <span class="role-go">进 PR 馆 →</span>
           </div>
-          <span class="role-desc">直切 Attention / MoE / 三层融合栈，对照 5 篇昇腾 A5 真实 PR 补丁与收益实测。</span>
+          <span class="role-desc">5 篇 Atlas A5 源码级 PR 拆解（#23855/#23346/#22872/#22716/#21892）、历史合入履历与 3 篇专题。</span>
         </a>
       </div>
     </section>
@@ -700,15 +718,15 @@
     </section>
 
     <!-- ================================================================
-         PART 3: SINGLE UNIFIED LEARNING MAP (ALL 29 SUBPAGES ONCE)
+         PART 3: SINGLE UNIFIED LEARNING MAP (ALL 39 PAGES · 6 TRACKS)
          ================================================================ -->
     <section class="val-section" id="book-toc">
       <div class="map-head">
         <div>
-          <h2 data-toc-label="全站学习地图">全站学习地图（30 篇一次排清）</h2>
-          <p>每个篇章先用<strong>主干精讲</strong>建立心智模型，下方紧跟对应的<strong>底层百科</strong>做细节深潜，第四篇直通真实 PR。</p>
+          <h2 data-toc-label="全站学习地图">全站学习地图（共 39 篇 · 六大板块）</h2>
+          <p>一至三篇构建 <strong>vLLM-Ascend 框架底座</strong>（精讲 + 底层 Wiki + 41 篇指南），第四篇聚焦 <strong>DeepSeek-V4.1 双轨全景</strong>，第五篇沉淀<strong>可迁移优化方法论</strong>，第六篇收录<strong>个人上游实战 PR</strong>。</p>
         </div>
-        <span class="map-kbd-tip">按 <code>/</code> 键随时在左侧目录栏搜索全站</span>
+        <span class="map-kbd-tip">按 <code>/</code> 键随时在左侧目录栏搜索全站 39 篇</span>
       </div>
 
       <!-- Chapter 1: Scheduling & Execution -->
@@ -809,7 +827,7 @@
           </a>
         </div>
 
-        <div class="wiki-compact-label">对应底层百科深潜（6 章）</div>
+        <div class="wiki-compact-label">对应底层百科深潜与特性指南（7 篇）</div>
         <ul class="wiki-compact-grid">
           <li>
             <a class="wiki-row" href="wiki/graph-mode.html">
@@ -862,6 +880,15 @@
               <span class="wiki-row-body">
                 <strong>量化：W8A8 / MXFP / KV 量化</strong>
                 <span>低位宽分组尺度与精度/显存带宽权衡</span>
+              </span>
+            </a>
+          </li>
+          <li>
+            <a class="wiki-row" href="guides/index.html">
+              <span class="wiki-row-code">2.9</span>
+              <span class="wiki-row-body">
+                <strong>41 篇上游特性指南全景地图</strong>
+                <span>按问题分组索引官方 41 篇特性与部署手册，串起本站 Wiki 与案例</span>
               </span>
             </a>
           </li>
@@ -936,13 +963,111 @@
         </ul>
       </div>
 
-      <!-- Chapter 4: Real-World PR Gallery & Topics -->
+      <!-- Chapter 4: DeepSeek-V4.1 Full Panorama -->
+      <div class="map-chapter" id="map-dsv41">
+        <div class="map-ch-head">
+          <h3 class="map-ch-title" data-toc-sub data-toc-label="四、DSV4.1 全景">
+            <span class="map-ch-dot teal"></span>四、DeepSeek-V4.1 全景专题（6 篇）
+          </h3>
+          <a class="map-ch-all" href="dsv41/index.html">4.0 进入 DSV4.1 双轨全景 →</a>
+        </div>
+
+        <div class="core-grid-2">
+          <a class="core-card tone-teal" href="dsv41/index.html">
+            <div class="core-card-meta">
+              <span class="core-code">4.0 专题全景</span>
+              <span class="core-tag">748B · 40 层 CED · 双轨知识图</span>
+            </div>
+            <h4>DeepSeek-V4.1 全景专题总览</h4>
+            <p>串联 V3 → V4 → V4.1 架构跃迁、社区全量演进台账，与个人 Atlas 650E / 28 核实测和 5 篇核心 PR 的双轨总图。</p>
+          </a>
+          <a class="core-card tone-teal" href="dsv41/tuning.html">
+            <div class="core-card-meta">
+              <span class="core-code">4.5 旗舰实战</span>
+              <span class="core-tag">4 张高清图 · 28 核 Roofline · 实验室</span>
+            </div>
+            <h4>调优实战、Atlas 650E 与 28 核 0.8× 天花板</h4>
+            <p>涵盖 6 阶段调优演进、650E v0.35.0rc 5,237 tok/s/卡实测与 4 张架构图、EP64→EP8 算术强度相变审计及交互性能实验室。</p>
+          </a>
+        </div>
+
+        <div class="wiki-compact-label">架构源码、版本快照与社区审计台账（4 篇）</div>
+        <ul class="wiki-compact-grid">
+          <li>
+            <a class="wiki-row" href="dsv41/architecture.html">
+              <span class="wiki-row-code">4.1</span>
+              <span class="wiki-row-body">
+                <strong>架构原理与 128K 请求源码精读</strong>
+                <span>3 张官方架构图 · CED/CSA2/Engram/DSpark · 交互式 Bounded Replay 演示</span>
+              </span>
+            </a>
+          </li>
+          <li>
+            <a class="wiki-row" href="dsv41/versions.html">
+              <span class="wiki-row-code">4.2</span>
+              <span class="wiki-row-body">
+                <strong>版本对照（24 个固定快照）</strong>
+                <span>任意两版交互式文件 diff 与 v0.27 → v0.35 能力演进时间线</span>
+              </span>
+            </a>
+          </li>
+          <li>
+            <a class="wiki-row" href="dsv41/mechanisms.html">
+              <span class="wiki-row-code">4.3</span>
+              <span class="wiki-row-body">
+                <strong>87 组机制手册与 9,521 提交审计台账</strong>
+                <span>3 个 128K 案例、712 PR 归类、334 开放提案与回移/撤回反证审计</span>
+              </span>
+            </a>
+          </li>
+          <li>
+            <a class="wiki-row" href="dsv41/changes.html">
+              <span class="wiki-row-code">4.4</span>
+              <span class="wiki-row-body">
+                <strong>上游 main 提交检索（8,436 条）</strong>
+                <span>按标题/作者/PR/哈希离线检索上游主线演进与 HiSparse 跨团队轨迹</span>
+              </span>
+            </a>
+          </li>
+        </ul>
+      </div>
+
+      <!-- Chapter 5: General Methodology -->
+      <div class="map-chapter" id="map-methodology">
+        <div class="map-ch-head">
+          <h3 class="map-ch-title" data-toc-sub data-toc-label="五、优化方法论">
+            <span class="map-ch-dot blue"></span>五、新模型推理优化通用方法论（2 篇）
+          </h3>
+          <a class="map-ch-all" href="methodology/planner.html#plan">5.2 直达交互式任务生成器 →</a>
+        </div>
+
+        <div class="core-grid-2">
+          <a class="core-card" href="methodology/index.html">
+            <div class="core-card-meta">
+              <span class="core-code">5.1 方法论全景</span>
+              <span class="core-tag">6 张矢量流程图 · 可跨模型迁移</span>
+            </div>
+            <h4>新模型推理优化方法论（总览与 6 张流程图）</h4>
+            <p>沉淀从慢请求定位、七类优化分工、保守人日排期、DSV4.1 KV 容量隔离对照到五类对抗性审查门禁的完整工程体系。</p>
+          </a>
+          <a class="core-card" href="methodology/planner.html">
+            <div class="core-card-meta">
+              <span class="core-code">5.2 交互工作台</span>
+              <span class="core-tag">症状分诊 · 人日排期 · Markdown 导出</span>
+            </div>
+            <h4>症状分诊与优化任务生成器</h4>
+            <p>按 TTFT / TPOT / 吞吐 / 显存症状反推排查顺序，录入配对证据演算优先级，并一键导出下一轮团队实验任务单。</p>
+          </a>
+        </div>
+      </div>
+
+      <!-- Chapter 6: Real-World PR Gallery & Topics -->
       <div class="map-chapter" id="map-prs">
         <div class="map-ch-head">
-          <h3 class="map-ch-title" data-toc-sub data-toc-label="四、实战 PR 馆">
-            <span class="map-ch-dot emerald"></span>四、个人实战 PR 馆
+          <h3 class="map-ch-title" data-toc-sub data-toc-label="六、实战 PR 馆">
+            <span class="map-ch-dot emerald"></span>六、个人实战 PR 馆（9 篇）
           </h3>
-          <a class="map-ch-all" href="prs/index.html">4.0 进入 PR 与专题筛选总览 →</a>
+          <a class="map-ch-all" href="prs/index.html">6.0 进入 PR 拆解与全部上游履历 →</a>
         </div>
 
         <div class="pr-grid">
@@ -988,7 +1113,7 @@
           </a>
         </div>
 
-        <div class="wiki-compact-label">配套架构深度专题（3 篇）</div>
+        <div class="wiki-compact-label">配套架构深度专题（3 篇）· 更多历史合入（#20570 / #8375 / #8318 / PaddleOCR-VL）见 <a href="prs/index.html#history-prs">PR 总览履历表</a></div>
         <ul class="wiki-compact-grid cols-3">
           <li>
             <a class="wiki-row" href="prs/topics/hisparse.html">
@@ -1024,10 +1149,10 @@
     <!-- Clean Minimal Footer -->
     <footer class="portal-footer">
       <div>
-        <strong>vLLM-Ascend 学习站</strong> · 源码核验自 <code>vllm-project/vllm-ascend</code> <code>origin/main</code> (<code>5f81808e1</code>)
+        <strong>vLLM-Ascend 学习站</strong> · 共 39 篇 · 源码核验自 <code>vllm-project/vllm-ascend</code> <code>origin/main</code>（基础篇 <code>5f81808e1</code> · 特性指南 <code>b2a5e624</code> · DSV4.1 审计 <code>f6965d01</code>）
       </div>
       <div>
-        底层 14 章百科源自 <code>inference-wiki</code> (<code>799edfc</code>) · 实战馆收录 Atlas A5 真实 PR 与架构专题
+        底层 14 章百科源自 <code>inference-wiki</code> (<code>799edfc</code>) · DSV4.1 全景与实战馆融合社区演进与个人 Atlas A5 / 650E 工程实测
       </div>
     </footer>
   </main>
